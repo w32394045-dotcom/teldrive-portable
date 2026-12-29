@@ -1,13 +1,13 @@
 //go:build windows
 
 // Command teldrive-gui starts the portable drive the way people expect an
-// application to start: double-click it and the drive opens.
+// application to start: double-click it and the drive is running, with a small
+// native window on screen saying where it is and how to get in.
 //
-// The drive is a web application, so "opens" means the page appears in the
-// browser already installed on the machine. Nothing is embedded here - no
-// WebView, no second interface - which is why this program has no window of its
-// own. All it leaves behind is a tray icon: the one thing a windowless program
-// needs in order to be visible, stoppable, and able to reopen the page.
+// The window is the shell, not the interface: the interface is the web page,
+// which opens in the browser already installed on the machine. All the shell adds
+// is the part a service needs in order to be visible on a desktop - a window that
+// belongs to it, and a tray icon so it can keep running after that window closes.
 //
 // It is built with -H=windowsgui, so there is no console; everything that would
 // have been printed goes to data/teldrive-gui.log.
@@ -123,24 +123,28 @@ func run() error {
 	serverDone := make(chan struct{})
 	close(serverDone)
 
-	// The window that shows the drive is the browser's own app mode, with a
-	// profile of the drive's own: the login survives restarts and the person's
-	// normal browsing is never touched.
-	profileDir := filepath.Join(dataDirOf(layout, *configPath), "browser-profile")
-	open := func(url string) error { return openWindow(url, profileDir, logger) }
+	// The shell is a native window; the interface itself is the web page, and it
+	// opens in the browser the person already uses.
+	dataDir := dataDirOf(layout, *configPath)
+	open := func(url string) error { return bundled.OpenBrowser(url) }
 
 	address := ""
 	startedHere := false
 	if inBundle && *configPath == layout.ConfigPath {
 		launcher := bundled.New(layout, io.Discard, logger)
+		// This process has no console. Without this every helper pg_ctl starts
+		// would open a console window on the desktop, and closing it would stop
+		// the database.
+		launcher.SetWindowless(true)
 		launcher.SetDatabase(cfg.Database.URL)
 		launcher.SetHTTPAddress(cfg.HTTP.Address)
 		if running := launcher.RunningAddress(ctx); running != "" {
-			// A second double-click must open the drive that is already running:
-			// starting a rival server, or a second tray icon, is never what the
-			// person meant. The port has moved before, which is why the launcher,
-			// not the configuration file, answers where the drive is.
-			if *autostart {
+			// A second double-click must bring the running program forward:
+			// starting a rival server, a second window or a second tray icon is
+			// never what the person meant. The port has moved before, which is
+			// why the launcher, not the configuration file, answers where the
+			// drive is.
+			if desktop.FocusExisting() || *autostart {
 				return nil
 			}
 			return open(running)
@@ -185,17 +189,17 @@ func run() error {
 		}()
 	}
 
-	go poll(ctx, state, logger, !*autostart, open)
+	go poll(ctx, state, logger)
 
 	runErr := desktop.Run(desktop.Callbacks{
-		Title:  "Teldrive " + version,
-		Status: state.status,
-		OpenBrowser: func() error {
-			return open(state.addressValue())
-		},
-		Copy: desktop.CopyToClipboard,
-		Quit: cancel,
-		Log:  func(msg string, args ...any) { logger.Info(msg, args...) },
+		Title:       "Teldrive",
+		StartHidden: *autostart,
+		DataDir:     dataDir,
+		Status:      state.status,
+		Open:        open,
+		Copy:        desktop.CopyToClipboard,
+		Quit:        cancel,
+		Log:         func(msg string, args ...any) { logger.Info(msg, args...) },
 	})
 
 	// The tray is gone: close the server, then wait for it to finish rather than
@@ -218,7 +222,7 @@ func (shellBridge) ChooseFolder(title, initial string) (string, bool) {
 	return desktop.ChooseFolder(title, initial)
 }
 
-// state is what the tray reports, written by the poller and read by the UI
+// state is what the shell reports, written by the poller and read by the UI
 // thread. Every field is behind the mutex because those are two goroutines.
 type state struct {
 	mu      sync.Mutex
@@ -226,7 +230,7 @@ type state struct {
 	network string
 	pending int
 	detail  string
-	opened  bool
+	ready   bool
 }
 
 func (s *state) setAddress(address string) {
@@ -256,6 +260,9 @@ func (s *state) set(address, network string, pending int, detail string) {
 	s.network = network
 	s.pending = pending
 	s.detail = detail
+	// The first answer is what tells the shell the drive is up. Until then the
+	// window says "starting" instead of handing out an address nothing listens on.
+	s.ready = true
 }
 
 func (s *state) status() desktop.Status {
@@ -264,6 +271,7 @@ func (s *state) status() desktop.Status {
 	return desktop.Status{
 		Address:        s.address,
 		NetworkAddress: s.network,
+		Ready:          s.ready,
 		Pending:        s.pending,
 		Detail:         s.detail,
 	}
@@ -281,7 +289,7 @@ type statusPayload struct {
 	PendingDevices int    `json:"pendingDevices"`
 }
 
-func poll(ctx context.Context, state *state, logger *slog.Logger, openBrowser bool, open func(string) error) {
+func poll(ctx context.Context, state *state, logger *slog.Logger) {
 	client := &http.Client{Timeout: requestTimeout}
 	ticker := time.NewTicker(pollInterval)
 	defer ticker.Stop()
@@ -310,10 +318,16 @@ func poll(ctx context.Context, state *state, logger *slog.Logger, openBrowser bo
 			logger.Warn("desktop.status_decode", "error", decodeErr)
 			continue
 		}
-		state.set(payload.URL, payload.NetworkURL, payload.PendingDevices, describe(payload))
-		if openBrowser {
-			openOnce(state, payload.URL, open, logger)
+		// The settings endpoint reports the network URL whenever an address on
+		// this machine could carry it, even while the drive only listens on
+		// loopback. Showing that address (and a QR code for it) would invite a
+		// phone to scan something that cannot answer, so only hand it to the
+		// shell when the running server is actually reachable over the network.
+		network := ""
+		if payload.NetworkEnabled && payload.BoundToNetwork {
+			network = payload.NetworkURL
 		}
+		state.set(payload.URL, network, payload.PendingDevices, describe(payload))
 	}
 }
 
@@ -333,36 +347,6 @@ func describe(payload statusPayload) string {
 		parts = append(parts, "有设备等待批准")
 	}
 	return strings.Join(parts, " · ")
-}
-
-// openOnce opens the drive the first time it answers, which is what a
-// double-click has always done. It happens after the endpoint replies rather
-// than on a timer, so the window is never opened at a port nothing listens on.
-func openOnce(state *state, url string, open func(string) error, logger *slog.Logger) {
-	state.mu.Lock()
-	already := state.opened
-	state.opened = true
-	state.mu.Unlock()
-	if already || url == "" {
-		return
-	}
-	if err := open(url); err != nil {
-		logger.Warn("desktop.open_window", "error", err)
-	}
-}
-
-// openWindow shows the drive in an app-mode window of the installed browser: the
-// page and nothing else, no tabs, no address bar, and no embedded engine. A
-// machine without a Chromium-based browser still gets the page, in a normal tab.
-func openWindow(url, profileDir string, logger *slog.Logger) error {
-	if url == "" {
-		return errors.New("the drive is not ready yet")
-	}
-	if err := desktop.OpenAppWindow(url, profileDir); err != nil {
-		logger.Warn("desktop.app_window", "error", err)
-		return bundled.OpenBrowser(url)
-	}
-	return nil
 }
 
 // unlock opens the settings vault. When the vault was sealed in prompt mode the
@@ -421,8 +405,8 @@ func newLogger(cfg config.Config, layout bundled.Layout, configPath string) (*sl
 
 // dataDirOf is the directory that belongs to this installation: the bundle's
 // data\ when running from a bundle, and the configuration file's own folder
-// otherwise. The log and the browser profile both live there, so nothing is
-// written outside the folder a person can copy to another machine.
+// otherwise. The log lives there, so nothing is written outside the folder a
+// person can copy to another machine.
 func dataDirOf(layout bundled.Layout, configPath string) string {
 	if layout.DataDir != "" {
 		return layout.DataDir

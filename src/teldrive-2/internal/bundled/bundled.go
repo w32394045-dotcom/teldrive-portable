@@ -17,6 +17,7 @@ import (
 	"fmt"
 	"io"
 	"log/slog"
+	"net"
 	"net/http"
 	"net/url"
 	"os"
@@ -150,6 +151,11 @@ type Launcher struct {
 	httpAddr string
 
 	startedPostgres bool
+	// windowless is set by GUI callers: every helper it starts must run without
+	// creating a console window, and nothing it waits on may hold a pipe open. A
+	// console window flashing up behind the application is not just ugly - closing
+	// it takes the database down with it.
+	windowless bool
 }
 
 func New(layout Layout, out io.Writer, logger *slog.Logger) *Launcher {
@@ -162,6 +168,13 @@ func New(layout Layout, out io.Writer, logger *slog.Logger) *Launcher {
 		pgUser: defaultPGUser,
 		dbName: defaultDBName,
 	}
+}
+
+// SetWindowless tells the launcher that its caller has no console of its own, so
+// database helpers must be started without creating one. A console caller leaves
+// this off and keeps seeing pg_ctl's progress in its own window.
+func (l *Launcher) SetWindowless(windowless bool) {
+	l.windowless = windowless
 }
 
 // SetDatabase derives the cluster settings from the configured PostgreSQL URL so
@@ -202,7 +215,40 @@ func (l *Launcher) Prepare(ctx context.Context) error {
 	if err := l.ensureCluster(ctx); err != nil {
 		return err
 	}
-	return l.startPostgres(ctx)
+	if err := l.startPostgres(ctx); err != nil {
+		return err
+	}
+	return l.waitPostgres(ctx)
+}
+
+// waitPostgres waits until the database actually accepts connections. pg_ctl -w
+// already does this for a server this process started, but a server somebody else
+// started may still be recovering from a crash; reporting that as "connection
+// refused" a moment after the process appeared is the worst way to say "wait".
+func (l *Launcher) waitPostgres(ctx context.Context) error {
+	address := net.JoinHostPort(l.pgHost, strconv.Itoa(l.pgPort))
+	deadline := time.Now().Add(30 * time.Second)
+	var lastErr error
+	for {
+		dialer := net.Dialer{Timeout: 500 * time.Millisecond}
+		connection, err := dialer.DialContext(ctx, "tcp", address)
+		if err == nil {
+			connection.Close()
+			return nil
+		}
+		lastErr = err
+		if ctx.Err() != nil {
+			return ctx.Err()
+		}
+		if time.Now().After(deadline) {
+			return fmt.Errorf("bundled PostgreSQL at %s did not become ready: %w", address, lastErr)
+		}
+		select {
+		case <-ctx.Done():
+			return ctx.Err()
+		case <-time.After(200 * time.Millisecond):
+		}
+	}
 }
 
 // ensureCluster initialises the cluster and creates the database on first run.
@@ -253,8 +299,16 @@ func (l *Launcher) startPostgres(ctx context.Context) error {
 		"-o", options,
 		"-w", "start",
 	)
-	command.Stdout = l.out
-	command.Stderr = l.out
+	// Only pass pg_ctl's progress through when the caller gave us a real file (the
+	// console). With any other writer Go would create an OS pipe and copy from it;
+	// the postgres background process inherits that pipe and holds it open after
+	// pg_ctl exits, so Run would never return and the application would sit silent
+	// with the database up. Nil sends the output to the null device instead.
+	prepareChild(command, l.windowless)
+	if output, ok := l.out.(*os.File); ok {
+		command.Stdout = output
+		command.Stderr = output
+	}
 	if err := command.Run(); err != nil {
 		return fmt.Errorf("start bundled PostgreSQL (see %s): %w", filepath.Join(l.layout.DataDir, postgresLogName), err)
 	}
@@ -265,7 +319,9 @@ func (l *Launcher) startPostgres(ctx context.Context) error {
 func (l *Launcher) postgresRunning(ctx context.Context, pgCtl string) bool {
 	probe, cancel := context.WithTimeout(ctx, 20*time.Second)
 	defer cancel()
-	return exec.CommandContext(probe, pgCtl, "status", "-D", l.layout.PGData).Run() == nil
+	command := exec.CommandContext(probe, pgCtl, "status", "-D", l.layout.PGData)
+	prepareChild(command, l.windowless)
+	return command.Run() == nil
 }
 
 // StopPostgres stops only the server this process started, so an externally
@@ -278,9 +334,11 @@ func (l *Launcher) StopPostgres() {
 	fmt.Fprintln(l.out, "正在停止内置 PostgreSQL ...")
 	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
 	defer cancel()
-	if err := exec.CommandContext(ctx, l.layout.binary("pg_ctl"),
+	command := exec.CommandContext(ctx, l.layout.binary("pg_ctl"),
 		"-D", l.layout.PGData, "-m", "fast", "-w", "stop",
-	).Run(); err != nil {
+	)
+	prepareChild(command, l.windowless)
+	if err := command.Run(); err != nil {
 		l.logger.Warn("bundled.postgres.stop_failed", "error", err)
 		return
 	}
@@ -341,6 +399,7 @@ func (l *Launcher) appendToLog(command *exec.Cmd, logName string) error {
 	defer logFile.Close()
 	command.Stdout = logFile
 	command.Stderr = logFile
+	prepareChild(command, l.windowless)
 	// Stdin is deliberately left alone: the single-user backend run needs the
 	// caller's SQL script piped into it.
 	return command.Run()

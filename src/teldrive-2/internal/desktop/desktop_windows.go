@@ -11,11 +11,11 @@ import (
 	"unsafe"
 )
 
-// The tray is written directly against user32/shell32 rather than through a
-// toolkit. It is one icon and one popup menu; every Go GUI toolkit on Windows
-// wants cgo, and this project builds with CGO_ENABLED=0 on purpose: a portable
-// drive is copied between machines, and a static binary with nothing to install
-// is the only kind that survives that.
+// The shell is written directly against user32/shell32 rather than through a
+// toolkit. It is one window, one tray icon and one WebView2; every Go GUI toolkit
+// on Windows wants cgo, and this project builds with CGO_ENABLED=0 on purpose: a
+// portable drive is copied between machines, and a static binary with nothing to
+// install is the only kind that survives that.
 
 var (
 	user32   = syscall.NewLazyDLL("user32.dll")
@@ -25,57 +25,13 @@ var (
 	ole32    = syscall.NewLazyDLL("ole32.dll")
 )
 
-var (
-	procRegisterClassExW    = user32.NewProc("RegisterClassExW")
-	procCreateWindowExW     = user32.NewProc("CreateWindowExW")
-	procDefWindowProcW      = user32.NewProc("DefWindowProcW")
-	procDestroyWindow       = user32.NewProc("DestroyWindow")
-	procGetMessageW         = user32.NewProc("GetMessageW")
-	procTranslateMessage    = user32.NewProc("TranslateMessage")
-	procDispatchMessageW    = user32.NewProc("DispatchMessageW")
-	procPostQuitMessage     = user32.NewProc("PostQuitMessage")
-	procPostMessageW        = user32.NewProc("PostMessageW")
-	procPostThreadMessageW  = user32.NewProc("PostThreadMessageW")
-	procGetCurrentThreadID  = kernel32.NewProc("GetCurrentThreadId")
-	procSendMessageW        = user32.NewProc("SendMessageW")
-	procGetWindowTextW      = user32.NewProc("GetWindowTextW")
-	procSetTimer            = user32.NewProc("SetTimer")
-	procKillTimer           = user32.NewProc("KillTimer")
-	procSetForegroundWindow = user32.NewProc("SetForegroundWindow")
-	procLoadCursorW         = user32.NewProc("LoadCursorW")
-	procLoadIconW           = user32.NewProc("LoadIconW")
-	procCreateIconFromRes   = user32.NewProc("CreateIconFromResourceEx")
-	procGetCursorPos        = user32.NewProc("GetCursorPos")
-	procMessageBoxW         = user32.NewProc("MessageBoxW")
-	procCreatePopupMenu     = user32.NewProc("CreatePopupMenu")
-	procAppendMenuW         = user32.NewProc("AppendMenuW")
-	procTrackPopupMenu      = user32.NewProc("TrackPopupMenu")
-	procDestroyMenu         = user32.NewProc("DestroyMenu")
-	procOpenClipboard       = user32.NewProc("OpenClipboard")
-	procEmptyClipboard      = user32.NewProc("EmptyClipboard")
-	procSetClipboardData    = user32.NewProc("SetClipboardData")
-	procCloseClipboard      = user32.NewProc("CloseClipboard")
-	procIsDialogMessageW    = user32.NewProc("IsDialogMessageW")
-	procGetDlgItem          = user32.NewProc("GetDlgItem")
-	procGetStockObject      = gdi32.NewProc("GetStockObject")
-	procShellNotifyIconW    = shell32.NewProc("Shell_NotifyIconW")
-	procGetModuleHandleW    = kernel32.NewProc("GetModuleHandleW")
-	procGlobalAlloc         = kernel32.NewProc("GlobalAlloc")
-	procGlobalLock          = kernel32.NewProc("GlobalLock")
-	procGlobalUnlock        = kernel32.NewProc("GlobalUnlock")
-	procRtlMoveMemory       = kernel32.NewProc("RtlMoveMemory")
-	procCoInitializeEx      = ole32.NewProc("CoInitializeEx")
-)
-
 const (
 	classNameButton = "BUTTON"
 	classNameStatic = "STATIC"
 	classNameEdit   = "EDIT"
-	wndClassTray    = "TeldrivePortableTray"
 	wndClassPrompt  = "TeldrivePortablePrompt"
 
-	// Styles. The tray window is never shown: it exists only to receive the
-	// notification area's messages.
+	// Styles for the one dialog this package draws with stock controls.
 	wsOverlapped  = 0x00000000
 	wsCaption     = 0x00C00000
 	wsSysMenu     = 0x00080000
@@ -89,20 +45,28 @@ const (
 	esReadOnly    = 0x0800
 	esAutoHScroll = 0x0080
 	esPassword    = 0x0020
-
-	wmDestroy     = 0x0002
-	wmSetFont     = 0x0030
-	wmClose       = 0x0010
-	wmCommand     = 0x0111
-	wmTimer       = 0x0113
-	wmNull        = 0x0000
-	wmQuit        = 0x0012
-	wmLButtonUp   = 0x0202
-	wmLButtonDbl  = 0x0203
-	wmRButtonUp   = 0x0205
-	wmApp         = 0x8000
-	wmAppTray     = wmApp + 1
 	defaultGuiObj = 17 // DEFAULT_GUI_FONT
+
+	wmDestroy    = 0x0002
+	wmSetFont    = 0x0030
+	wmClose      = 0x0010
+	wmCommand    = 0x0111
+	wmTimer      = 0x0113
+	wmNull       = 0x0000
+	wmQuit       = 0x0012
+	wmLButtonUp  = 0x0202
+	wmLButtonDbl = 0x0203
+	wmRButtonUp  = 0x0205
+	wmApp        = 0x8000
+	wmAppTray    = wmApp + 1
+
+	// Window placement flags.
+	swpNoZOrder = 0x0004
+	swpNoMove   = 0x0002
+
+	// System metrics.
+	smxScreen = 0
+	smyScreen = 1
 
 	nimAdd     = 0x00000000
 	nimModify  = 0x00000001
@@ -112,8 +76,8 @@ const (
 	nifTip     = 0x00000004
 	nifInfo    = 0x00000010
 	niifInfo   = 0x00000001
-	// idiApplication and idcArrow are stock resources; both are
-	// MAKEINTRESOURCE values rather than handles to files.
+	// idiApplication and idcArrow are stock resources; both are MAKEINTRESOURCE
+	// values rather than handles to files.
 	idiApplication = 32512
 	idcArrow       = 32512
 
@@ -133,6 +97,7 @@ const (
 	promptOKID     = 2002
 	promptCancelID = 2003
 
+	idMenuShow = 3100
 	idMenuOpen = 3101
 	idMenuCopy = 3102
 	idMenuQuit = 3103
@@ -141,7 +106,7 @@ const (
 const (
 	// trayIconID is any value, as long as it is stable for the life of the icon.
 	trayIconID = 1
-	// timerRefresh is the timer that keeps the tooltip honest.
+	// timerRefresh keeps the tooltip and the window's badge honest.
 	timerRefresh = 1
 	// refreshIntervalMS is deliberately slow: the numbers barely move, and a
 	// program that wakes up continuously just to redraw a tooltip is a bug.
@@ -149,23 +114,6 @@ const (
 	// maxTooltip is the notification area's limit, in characters.
 	maxTooltip = 120
 )
-
-type wndClassExW struct {
-	cbSize        uint32
-	style         uint32
-	lpfnWndProc   uintptr
-	cbClsExtra    int32
-	cbWndExtra    int32
-	hInstance     uintptr
-	hIcon         uintptr
-	hCursor       uintptr
-	hbrBackground uintptr
-	lpszMenuName  *uint16
-	lpszClassName *uint16
-	hIconSm       uintptr
-}
-
-type point struct{ x, y int32 }
 
 type msg struct {
 	hwnd    uintptr
@@ -192,13 +140,16 @@ type notifyIconDataW struct {
 	dwInfoFlags      uint32
 }
 
-// tray is the single live icon. The window procedure is a package function
-// because the system calls it, so the state it needs lives here.
+// tray is the single live program: one window, one tray icon. The window
+// procedure is a package function because the system calls it, so the state it
+// needs lives here.
 type tray struct {
 	cb   Callbacks
-	hwnd uintptr
+	win  *shellWindow
 	icon uintptr
+	text shellText
 
+	hasIcon     bool
 	lastAddress string
 	notified    bool
 }
@@ -231,59 +182,45 @@ func call(proc *syscall.LazyProc, args ...uintptr) (uintptr, error) {
 	return result, nil
 }
 
-// Run creates the tray icon and pumps messages until the user quits. It blocks,
-// and it must be called from the goroutine that owns the main thread, because
-// that is where the message queue lives.
+// Run creates the window and the tray icon, then pumps messages until the user
+// quits. It blocks, and it must be called from the goroutine that owns the main
+// thread, because that is where the window queue and the WebView2 live.
 func Run(callbacks Callbacks) error {
 	runtime.LockOSThread()
 	defer runtime.UnlockOSThread()
 
-	// Nothing here needs COM today; initialising keeps the door open for the
-	// file dialogs the download settings will need, and costs nothing.
+	// Without this the process is DPI-virtualised by Windows, which would scale
+	// the window a second time on top of the measurements this package makes.
+	becomeDPIAware()
+
+	// WebView2 is COM; apartment threading is what its callbacks expect.
 	_, _, _ = procCoInitializeEx.Call(0, 2) // COINIT_APARTMENTTHREADED
 
-	thread, _, _ := procGetCurrentThreadID.Call()
 	instance, _, _ := procGetModuleHandleW.Call(0)
-	app := &tray{cb: callbacks, icon: loadAppIcon()}
-
-	cursor, _, _ := procLoadCursorW.Call(0, idcArrow)
-	class := wndClassExW{
-		cbSize:        uint32(unsafe.Sizeof(wndClassExW{})),
-		lpfnWndProc:   syscall.NewCallback(trayProc),
-		hInstance:     instance,
-		hIcon:         app.icon,
-		hCursor:       cursor,
-		lpszClassName: utf16Ptr(wndClassTray),
-	}
-	if _, err := call(procRegisterClassExW, uintptr(unsafe.Pointer(&class))); err != nil {
-		return fmt.Errorf("register the tray window: %w", err)
+	app := &tray{cb: callbacks, icon: loadAppIcon(), text: shellTextFor(languageID())}
+	win := newShellWindow(app)
+	app.win = win
+	if err := win.create(instance); err != nil {
+		return err
 	}
 
-	// The window is never shown. It exists because the notification area sends
-	// the icon's clicks to a window, and a message loop needs something to pump.
-	hwnd, err := call(procCreateWindowExW,
-		0,
-		uintptr(unsafe.Pointer(utf16Ptr(wndClassTray))),
-		uintptr(unsafe.Pointer(utf16Ptr(callbacks.title()))),
-		wsOverlapped,
-		0, 0, 0, 0, 0, 0, instance, 0)
-	if err != nil || hwnd == 0 {
-		return fmt.Errorf("create the tray window: %v", err)
-	}
-	app.hwnd = hwnd
+	thread, _, _ := procGetCurrentThreadID.Call()
 	currentMu.Lock()
 	current = app
 	uiThreadID = thread
 	currentMu.Unlock()
 
+	// A missing notification area is worth saying out loud but not worth
+	// refusing to start over: the window still works, and closing it then quits.
 	if err := app.addIcon(); err != nil {
-		procDestroyWindow.Call(hwnd)
-		currentMu.Lock()
-		current = nil
-		currentMu.Unlock()
-		return err
+		callbacks.log("desktop.tray_icon", "error", err)
 	}
-	procSetTimer.Call(hwnd, timerRefresh, refreshIntervalMS, 0)
+	procSetTimer.Call(win.hwnd, timerRefresh, refreshIntervalMS, 0)
+	if !callbacks.StartHidden {
+		// A window the person just started should be the one they see, not
+		// something that appears behind whatever was already open.
+		win.show()
+	}
 
 	var message msg
 	for {
@@ -315,25 +252,52 @@ func Stop() {
 	}
 }
 
+// FocusExisting brings the running program's window forward. It is what a second
+// double-click means; it returns false when nothing is running.
+func FocusExisting() bool { return focusExisting() }
+
+// becomeDPIAware makes the process per-monitor DPI aware, so a measurement in
+// this package stays the same physical size on every screen. It is best-effort:
+// the first call is the modern one, the second exists on Windows before 1703.
+func becomeDPIAware() {
+	if err := user32.Load(); err != nil {
+		return
+	}
+	if context := user32.NewProc("SetProcessDpiAwarenessContext"); context.Find() == nil {
+		// DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2 is (HANDLE)-4.
+		if result, _, _ := context.Call(^uintptr(3)); result != 0 {
+			return
+		}
+	}
+	if aware := user32.NewProc("SetProcessDPIAware"); aware.Find() == nil {
+		aware.Call()
+	}
+}
+
 func (t *tray) addIcon() error {
 	data := t.iconData()
 	data.uFlags = nifMessage | nifIcon | nifTip
 	copy(data.szTip[:], syscall.StringToUTF16(truncate(t.tooltip(), maxTooltip)))
-	added, _, _ := procShellNotifyIconW.Call(nimAdd, uintptr(unsafe.Pointer(&data)))
+	added, _, callErr := procShellNotifyIconW.Call(nimAdd, uintptr(unsafe.Pointer(&data)))
 	if added == 0 {
-		return errors.New("the notification area did not accept the icon")
+		return fmt.Errorf("the notification area did not accept the icon: %v", callErr)
 	}
+	t.hasIcon = true
 	return nil
 }
 
 func (t *tray) removeIcon() {
+	if !t.hasIcon {
+		return
+	}
+	t.hasIcon = false
 	data := t.iconData()
 	procShellNotifyIconW.Call(nimDelete, uintptr(unsafe.Pointer(&data)))
 }
 
 func (t *tray) iconData() notifyIconDataW {
 	data := notifyIconDataW{
-		hWnd:             t.hwnd,
+		hWnd:             t.hwnd(),
 		uID:              trayIconID,
 		uCallbackMessage: wmAppTray,
 		hIcon:            t.icon,
@@ -342,6 +306,13 @@ func (t *tray) iconData() notifyIconDataW {
 	// handed; letting it read past the fields this program fills would be worse.
 	data.cbSize = uint32(unsafe.Sizeof(data))
 	return data
+}
+
+func (t *tray) hwnd() uintptr {
+	if t.win != nil {
+		return t.win.hwnd
+	}
+	return 0
 }
 
 func (t *tray) status() Status {
@@ -358,7 +329,7 @@ func (t *tray) tooltip() string {
 		tip += " · " + snapshot.Address
 	}
 	if snapshot.Pending > 0 {
-		tip += fmt.Sprintf(" · %d 台待批准", snapshot.Pending)
+		tip += " · " + fmt.Sprintf(t.text.Pending, snapshot.Pending)
 	}
 	if snapshot.Detail != "" && snapshot.Address == "" {
 		tip += " · " + snapshot.Detail
@@ -380,7 +351,7 @@ func (t *tray) refresh() {
 	// whole feature is a person deciding, and a request waits only ten minutes.
 	if snapshot.Pending > 0 && !t.notified {
 		t.notified = true
-		t.balloon("有设备请求访问", fmt.Sprintf("%d 台设备正在等待你的批准。", snapshot.Pending))
+		t.balloon("Teldrive", fmt.Sprintf(t.text.Pending, snapshot.Pending))
 	}
 	if snapshot.Pending == 0 {
 		t.notified = false
@@ -408,19 +379,20 @@ func (t *tray) menu() {
 	appendItem := func(flags, id uintptr, text string) {
 		procAppendMenuW.Call(menu, flags, id, uintptr(unsafe.Pointer(utf16Ptr(text))))
 	}
-	appendItem(mfString, idMenuOpen, "打开网页")
-	appendItem(mfString, idMenuCopy, "复制地址")
+	appendItem(mfString, idMenuShow, t.text.TrayOpen)
+	appendItem(mfString, idMenuOpen, t.text.OpenInBrowser)
+	appendItem(mfString, idMenuCopy, t.text.TrayCopy)
 	appendItem(mfSeparator, 0, "")
-	appendItem(mfString, idMenuQuit, "退出 Teldrive")
+	appendItem(mfString, idMenuQuit, t.text.TrayQuit)
 
 	var cursor point
 	procGetCursorPos.Call(uintptr(unsafe.Pointer(&cursor)))
 	// Without the foreground hand-off the menu stays up after the click that
 	// dismissed it; this is the documented sequence for a tray menu.
-	procSetForegroundWindow.Call(t.hwnd)
+	procSetForegroundWindow.Call(t.hwnd())
 	command, _, _ := procTrackPopupMenu.Call(menu, tpmReturnCmd|tpmRightAlign,
-		uintptr(cursor.x), uintptr(cursor.y), 0, t.hwnd, 0)
-	procPostMessageW.Call(t.hwnd, wmNull, 0, 0)
+		uintptr(cursor.x), uintptr(cursor.y), 0, t.hwnd(), 0)
+	procPostMessageW.Call(t.hwnd(), wmNull, 0, 0)
 	if command != 0 {
 		t.command(int(command))
 	}
@@ -428,8 +400,10 @@ func (t *tray) menu() {
 
 func (t *tray) command(id int) {
 	switch id {
+	case idMenuShow:
+		t.showHome()
 	case idMenuOpen:
-		t.openBrowser()
+		t.openLocal()
 	case idMenuCopy:
 		t.copyAddress()
 	case idMenuQuit:
@@ -437,12 +411,28 @@ func (t *tray) command(id int) {
 	}
 }
 
-func (t *tray) openBrowser() {
-	if t.cb.OpenBrowser == nil {
+// showHome brings the window back after it was hidden to the tray, or after the
+// program was started quietly at login.
+func (t *tray) showHome() {
+	if t.win != nil {
+		t.win.show()
+	}
+}
+
+// openLocal opens the drive itself in the browser, from the tray.
+func (t *tray) openLocal() {
+	if t.cb.Open == nil {
 		return
 	}
-	if err := t.cb.OpenBrowser(); err != nil {
-		t.cb.log("open browser failed", "error", err)
+	address := t.status().Address
+	if address == "" {
+		address = t.lastAddress
+	}
+	if address == "" {
+		return
+	}
+	if err := t.cb.Open(address); err != nil {
+		t.cb.log("open url failed", "error", err)
 	}
 }
 
@@ -469,44 +459,6 @@ func (t *tray) quit() {
 	procPostQuitMessage.Call(0)
 }
 
-func trayProc(hwnd, message, wParam, lParam uintptr) uintptr {
-	currentMu.Lock()
-	app := current
-	currentMu.Unlock()
-
-	switch message {
-	case wmTimer:
-		if app != nil {
-			app.refresh()
-		}
-		return 0
-	case wmAppTray:
-		if app != nil {
-			switch uint32(lParam) {
-			case wmLButtonUp, wmLButtonDbl:
-				// A double-click is the same gesture as double-clicking the
-				// program: the drive is the page, so open it.
-				app.openBrowser()
-			case wmRButtonUp:
-				app.menu()
-			}
-		}
-		return 0
-	case wmClose:
-		if app != nil {
-			app.quit()
-		} else {
-			procDestroyWindow.Call(hwnd)
-		}
-		return 0
-	case wmDestroy:
-		procPostQuitMessage.Call(0)
-		return 0
-	}
-	result, _, _ := procDefWindowProcW.Call(hwnd, message, wParam, lParam)
-	return result
-}
-
 // Message shows a modal information box.
 func Message(title, message string) {
 	procMessageBoxW.Call(0,
@@ -526,7 +478,7 @@ func Error(title, message string) {
 // Prompt asks for one line of text, masked when secret, and returns ok=false
 // when the user cancels or closes the box. It runs its own modal message loop,
 // so it must be called from the goroutine that owns the main thread and before
-// the tray's own loop.
+// the shell's own loop.
 func Prompt(title, message string, secret bool) (string, bool) {
 	runtime.LockOSThread()
 	defer runtime.UnlockOSThread()
@@ -544,7 +496,7 @@ func Prompt(title, message string, secret bool) (string, bool) {
 	_, _ = call(procRegisterClassExW, uintptr(unsafe.Pointer(&class)))
 
 	dialog, err := call(procCreateWindowExW,
-		0x00000008, // WS_EX_TOPMOST: the prompt must not end up behind a browser
+		0x00000008, // WS_EX_TOPMOST: the prompt must not end up behind another window
 		uintptr(unsafe.Pointer(utf16Ptr(wndClassPrompt))),
 		uintptr(unsafe.Pointer(utf16Ptr(title))),
 		wsOverlapped|wsCaption|wsSysMenu|wsVisible,
@@ -573,8 +525,8 @@ func Prompt(title, message string, secret bool) (string, bool) {
 		editStyle |= esPassword
 	}
 	edit := create(classNameEdit, "", editStyle, 16, 58, 420, 26, promptInputID)
-	ok := create(classNameButton, "确定", bsPushButton|wsTabStop, 226, 100, 100, 30, promptOKID)
-	cancel := create(classNameButton, "取消", bsPushButton|wsTabStop, 336, 100, 100, 30, promptCancelID)
+	ok := create(classNameButton, "OK", bsPushButton|wsTabStop, 226, 100, 100, 30, promptOKID)
+	cancel := create(classNameButton, "Cancel", bsPushButton|wsTabStop, 336, 100, 100, 30, promptCancelID)
 
 	font, _, _ := procGetStockObject.Call(defaultGuiObj)
 	for _, control := range []uintptr{label, edit, ok, cancel} {
@@ -682,9 +634,33 @@ func loadAppIcon() uintptr {
 		fallback, _, _ := procLoadIconW.Call(0, idiApplication)
 		return fallback
 	}
+	index := bestIconIndex(image, 16)
+	if index < 0 {
+		fallback, _, _ := procLoadIconW.Call(0, idiApplication)
+		return fallback
+	}
+	return iconFromImage(image, index)
+}
+
+// loadLargeIcon pulls the largest image out of the embedded icon file, for the
+// taskbar and the window's title bar.
+func loadLargeIcon() uintptr {
+	image, err := faviconBytes()
+	if err != nil || len(image) < 22 {
+		return loadAppIcon()
+	}
+	index := bestIconIndex(image, 256)
+	if index < 0 {
+		return loadAppIcon()
+	}
+	return iconFromImage(image, index)
+}
+
+// bestIconIndex finds the smallest image that is at least minimum pixels wide (or
+// the largest one when none is), because a 16-pixel source drawn at 32 is a blur.
+func bestIconIndex(image []byte, minimum int) int {
 	count := int(image[4]) | int(image[5])<<8
-	best := -1
-	bestSize := 0
+	best, bestSize := -1, 0
 	for index := 0; index < count; index++ {
 		offset := 6 + index*16
 		if offset+16 > len(image) {
@@ -694,16 +670,31 @@ func loadAppIcon() uintptr {
 		if width == 0 {
 			width = 256
 		}
-		// The notification area draws at 16 pixels; the smallest image that is
-		// not smaller than that is the sharpest one to hand it.
-		if width >= 16 && (bestSize == 0 || width < bestSize) {
+		if width >= minimum && (bestSize == 0 || width < bestSize) {
 			best, bestSize = index, width
 		}
 	}
-	if best < 0 {
-		best = 0
+	if best >= 0 {
+		return best
 	}
-	offset := 6 + best*16
+	for index := 0; index < count; index++ {
+		offset := 6 + index*16
+		if offset+16 > len(image) {
+			break
+		}
+		width := int(image[offset])
+		if width == 0 {
+			width = 256
+		}
+		if width > bestSize {
+			best, bestSize = index, width
+		}
+	}
+	return best
+}
+
+func iconFromImage(image []byte, index int) uintptr {
+	offset := 6 + index*16
 	if offset+16 > len(image) {
 		return 0
 	}
