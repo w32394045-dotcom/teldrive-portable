@@ -7,6 +7,7 @@ import (
 	"os/exec"
 	"runtime"
 
+	"golang.org/x/sys/windows"
 	"golang.org/x/sys/windows/registry"
 )
 
@@ -76,3 +77,14 @@ func (platformRegistry) DeleteValue(hive, path, name string) error {
 
 // runnerPlatform is referenced by tests to document the platform under test.
 const runnerPlatform = "windows"
+
+// processElevated reports whether this process runs with an administrator token.
+// A mapped drive created from an elevated token lives in a different logon
+// session and is invisible to Explorer running as the normal user, so Mount
+// refuses instead of creating a mapping the user cannot see.
+func processElevated() bool {
+	shell32 := windows.NewLazySystemDLL("shell32.dll")
+	proc := shell32.NewProc("IsUserAnAdmin")
+	result, _, _ := proc.Call()
+	return result != 0
+}

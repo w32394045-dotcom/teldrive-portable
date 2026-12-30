@@ -7,15 +7,14 @@ import (
 	"encoding/base64"
 	"errors"
 	"fmt"
+	tddb "github.com/tgdrive/teldrive/v2/internal/database"
 	"io"
 	"net/url"
 	"strings"
 	"time"
 
 	"github.com/google/uuid"
-	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgtype"
-	"github.com/jackc/pgx/v5/pgxpool"
 	"golang.org/x/crypto/bcrypt"
 
 	"github.com/tgdrive/teldrive/v2/internal/catalog"
@@ -117,7 +116,7 @@ type Service struct {
 	now     func() time.Time
 }
 
-func NewService(pool *pgxpool.Pool, catalogService *catalog.Service) (*Service, error) {
+func NewService(pool *tddb.Pool, catalogService *catalog.Service) (*Service, error) {
 	if pool == nil || catalogService == nil {
 		return nil, ErrInvalidInput
 	}
@@ -135,11 +134,13 @@ func validPermission(permission sqlcgen.SharePermission) bool {
 	return permission == sqlcgen.SharePermissionRead || permission == sqlcgen.SharePermissionEdit
 }
 
-func optionalPermission(permission *sqlcgen.SharePermission) sqlcgen.NullSharePermission {
+// optionalPermission maps "not provided" to the empty string; the SQL treats
+// NULLIF(permission, ”) as absent so COALESCE keeps the stored value.
+func optionalPermission(permission *sqlcgen.SharePermission) sqlcgen.SharePermission {
 	if permission == nil {
-		return sqlcgen.NullSharePermission{}
+		return ""
 	}
-	return sqlcgen.NullSharePermission{SharePermission: *permission, Valid: true}
+	return *permission
 }
 
 func (s *Service) Create(ctx context.Context, in CreateInput) (*Created, error) {
@@ -204,7 +205,7 @@ func (s *Service) List(ctx context.Context, in ListInput) ([]*sqlcgen.FileShare,
 	rows, err := s.queries.ListFileShares(ctx, sqlcgen.ListFileSharesParams{
 		OwnerID: in.OwnerID, FileID: dbtypes.UUID(in.FileID),
 		AfterCreatedAt: dbtypes.OptionalTime(in.AfterCreatedAt), AfterID: dbtypes.OptionalUUID(in.AfterID),
-		PageSize: in.Limit,
+		PageSize: int64(in.Limit),
 	})
 	if err != nil {
 		return nil, fmt.Errorf("list file shares: %w", err)
@@ -234,7 +235,7 @@ func (s *Service) Update(ctx context.Context, in UpdateInput) (*sqlcgen.FileShar
 	existing, err := s.queries.GetFileShareForOwner(ctx, sqlcgen.GetFileShareForOwnerParams{
 		ID: dbtypes.UUID(in.ShareID), OwnerID: in.OwnerID,
 	})
-	if errors.Is(err, pgx.ErrNoRows) || (err == nil && existing.RevokedAt.Valid) {
+	if errors.Is(err, tddb.ErrNoRows) || (err == nil && existing.RevokedAt.Valid) {
 		return nil, ErrNotFound
 	}
 	if err != nil {
@@ -262,7 +263,7 @@ func (s *Service) Update(ctx context.Context, in UpdateInput) (*sqlcgen.FileShar
 		ClearMaxDownloads: in.ClearMaxDownloads, MaxDownloads: dbtypes.OptionalInt8(in.MaxDownloads),
 		Permission: optionalPermission(in.Permission), ID: dbtypes.UUID(in.ShareID), OwnerID: in.OwnerID,
 	})
-	if errors.Is(err, pgx.ErrNoRows) {
+	if errors.Is(err, tddb.ErrNoRows) {
 		return nil, ErrNotFound
 	}
 	if err != nil {
@@ -370,7 +371,7 @@ func (s *Service) ReserveFileDownload(ctx context.Context, token, password strin
 	if err != nil {
 		return nil, err
 	}
-	if _, err := s.queries.IncrementShareDownloadCount(ctx, resolved.Share.ID); errors.Is(err, pgx.ErrNoRows) {
+	if _, err := s.queries.IncrementShareDownloadCount(ctx, resolved.Share.ID); errors.Is(err, tddb.ErrNoRows) {
 		return nil, ErrExpired
 	} else if err != nil {
 		return nil, fmt.Errorf("reserve share download: %w", err)
@@ -386,7 +387,7 @@ func (s *Service) ReserveDownload(ctx context.Context, token, password string) (
 	if err != nil {
 		return nil, err
 	}
-	if _, err := s.queries.IncrementShareDownloadCount(ctx, resolved.Share.ID); errors.Is(err, pgx.ErrNoRows) {
+	if _, err := s.queries.IncrementShareDownloadCount(ctx, resolved.Share.ID); errors.Is(err, tddb.ErrNoRows) {
 		return nil, ErrExpired
 	} else if err != nil {
 		return nil, fmt.Errorf("reserve share download: %w", err)
@@ -400,7 +401,7 @@ func (s *Service) resolveRow(ctx context.Context, token, password string) (*sqlc
 		return nil, ErrNotFound
 	}
 	row, err := s.queries.GetActiveShareByTokenHash(ctx, tokenHash(token))
-	if errors.Is(err, pgx.ErrNoRows) {
+	if errors.Is(err, tddb.ErrNoRows) {
 		return nil, ErrExpired
 	}
 	if err != nil {
@@ -432,7 +433,7 @@ func (s *Service) CreateGrant(ctx context.Context, in GrantCreateInput) (*sqlcge
 		return nil, err
 	}
 	user, err := s.queries.GetUser(ctx, in.GranteeID)
-	if errors.Is(err, pgx.ErrNoRows) || (err == nil && user.DisabledAt.Valid) {
+	if errors.Is(err, tddb.ErrNoRows) || (err == nil && user.DisabledAt.Valid) {
 		return nil, ErrNotFound
 	}
 	if err != nil {
@@ -470,7 +471,7 @@ func (s *Service) UpdateGrant(ctx context.Context, in GrantUpdateInput) (*sqlcge
 		Permission: optionalPermission(in.Permission), ExpiresAt: dbtypes.OptionalTime(in.ExpiresAt), ClearExpiresAt: in.ClearExpiresAt,
 		ID: dbtypes.UUID(in.GrantID), OwnerID: in.OwnerID,
 	})
-	if errors.Is(err, pgx.ErrNoRows) {
+	if errors.Is(err, tddb.ErrNoRows) {
 		return nil, ErrNotFound
 	}
 	if err != nil {

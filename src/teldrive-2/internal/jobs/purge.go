@@ -4,14 +4,12 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	tddb "github.com/tgdrive/teldrive/v2/internal/database"
 	"maps"
 	"slices"
 	"time"
 
 	"github.com/google/uuid"
-	"github.com/jackc/pgx/v5/pgxpool"
-	"github.com/riverqueue/river"
-
 	"github.com/tgdrive/teldrive/v2/internal/db/sqlcgen"
 	"github.com/tgdrive/teldrive/v2/internal/dbtypes"
 )
@@ -32,26 +30,26 @@ type PurgeSweepArgs struct{}
 
 func (PurgeSweepArgs) Kind() string { return PurgeSweepKind }
 
-func (PurgeSweepArgs) InsertOpts() river.InsertOpts {
-	return river.InsertOpts{Queue: PurgeQueue, MaxAttempts: 3, Priority: 1}
+func (PurgeSweepArgs) InsertOpts() InsertOpts {
+	return InsertOpts{Queue: PurgeQueue, MaxAttempts: 3, Priority: 1}
 }
 
 type PendingFilePurgeWorker struct {
-	river.WorkerDefaults[PurgeSweepArgs]
-	pool    *pgxpool.Pool
+	WorkerDefaults[PurgeSweepArgs]
+	pool    *tddb.Pool
 	queries *sqlcgen.Queries
 	service PurgeService
 }
 
-func NewPendingFilePurgeWorker(pool *pgxpool.Pool, service PurgeService) *PendingFilePurgeWorker {
+func NewPendingFilePurgeWorker(pool *tddb.Pool, service PurgeService) *PendingFilePurgeWorker {
 	return &PendingFilePurgeWorker{pool: pool, queries: sqlcgen.New(pool), service: service}
 }
 
-func (w *PendingFilePurgeWorker) Timeout(*river.Job[PurgeSweepArgs]) time.Duration {
+func (w *PendingFilePurgeWorker) Timeout(*Task[PurgeSweepArgs]) time.Duration {
 	return 2 * time.Hour
 }
 
-func (w *PendingFilePurgeWorker) Work(ctx context.Context, job *river.Job[PurgeSweepArgs]) error {
+func (w *PendingFilePurgeWorker) Work(ctx context.Context, job *Task[PurgeSweepArgs]) error {
 	if w == nil || w.pool == nil || w.service == nil {
 		return ErrPurgeNotConfigured
 	}

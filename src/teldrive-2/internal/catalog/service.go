@@ -2,19 +2,15 @@ package catalog
 
 import (
 	"context"
-	"encoding/json"
 	"errors"
 	"fmt"
+	tddb "github.com/tgdrive/teldrive/v2/internal/database"
 	"strings"
 	"sync"
 	"time"
 
 	"github.com/google/uuid"
-	"github.com/jackc/pgx/v5"
-	"github.com/jackc/pgx/v5/pgconn"
 	"github.com/jackc/pgx/v5/pgtype"
-	"github.com/jackc/pgx/v5/pgxpool"
-
 	"github.com/tgdrive/teldrive/v2/internal/cache"
 	"github.com/tgdrive/teldrive/v2/internal/db/sqlcgen"
 	"github.com/tgdrive/teldrive/v2/internal/dbtypes"
@@ -32,14 +28,14 @@ var (
 )
 
 type Service struct {
-	pool         *pgxpool.Pool
+	pool         *tddb.Pool
 	queries      *sqlcgen.Queries
 	now          func() time.Time
 	cache        cache.Cacher
 	cacheStripes [64]sync.RWMutex
 }
 
-func NewService(pool *pgxpool.Pool, c cache.Cacher) *Service {
+func NewService(pool *tddb.Pool, c cache.Cacher) *Service {
 	return &Service{pool: pool, queries: sqlcgen.New(pool), now: time.Now, cache: c}
 }
 
@@ -67,7 +63,7 @@ func (s *Service) CreateFolder(ctx context.Context, in CreateFolderInput) (*sqlc
 			FolderID: dbtypes.UUID(*in.ParentID),
 			UserID:   in.UserID,
 		}); err != nil {
-			if errors.Is(err, pgx.ErrNoRows) {
+			if errors.Is(err, tddb.ErrNoRows) {
 				return nil, ErrInvalidParent
 			}
 			return nil, fmt.Errorf("get parent folder: %w", err)
@@ -106,7 +102,7 @@ func (s *Service) Get(ctx context.Context, userID int64, fileID uuid.UUID) (*sql
 				FileID: dbtypes.UUID(fileID),
 				UserID: userID,
 			})
-			if errors.Is(err, pgx.ErrNoRows) {
+			if errors.Is(err, tddb.ErrNoRows) {
 				return nil, ErrNotFound
 			}
 			if err != nil {
@@ -119,7 +115,7 @@ func (s *Service) Get(ctx context.Context, userID int64, fileID uuid.UUID) (*sql
 		FileID: dbtypes.UUID(fileID),
 		UserID: userID,
 	})
-	if errors.Is(err, pgx.ErrNoRows) {
+	if errors.Is(err, tddb.ErrNoRows) {
 		return nil, ErrNotFound
 	}
 	if err != nil {
@@ -132,7 +128,7 @@ func (s *Service) GetViewState(ctx context.Context, userID int64, fileID uuid.UU
 	state, err := s.queries.GetFileViewState(ctx, sqlcgen.GetFileViewStateParams{
 		UserID: userID, FileID: dbtypes.UUID(fileID),
 	})
-	if errors.Is(err, pgx.ErrNoRows) {
+	if errors.Is(err, tddb.ErrNoRows) {
 		return nil, ErrNotFound
 	}
 	if err != nil {
@@ -146,7 +142,7 @@ func (s *Service) UpsertViewState(ctx context.Context, userID int64, fileID uuid
 		UserID: userID, FileID: dbtypes.UUID(fileID), ViewerKind: kind,
 		Position: position, Preferences: preferences, Bookmarks: bookmarks,
 	})
-	if errors.Is(err, pgx.ErrNoRows) {
+	if errors.Is(err, tddb.ErrNoRows) {
 		return nil, ErrNotFound
 	}
 	if err != nil {
@@ -195,7 +191,7 @@ func (s *Service) Parts(ctx context.Context, userID int64, fileID uuid.UUID) ([]
 
 func (s *Service) UpdatePartSizes(ctx context.Context, fileID uuid.UUID, partNo int32, plainSize, storedSize int64) error {
 	_, err := s.queries.UpdateFilePartSizes(ctx, sqlcgen.UpdateFilePartSizesParams{
-		FileID: dbtypes.UUID(fileID), PartNo: partNo,
+		FileID: dbtypes.UUID(fileID), PartNo: int64(partNo),
 		PlainSize: dbtypes.Int8(plainSize), StoredSize: dbtypes.Int8(storedSize),
 	})
 	if err != nil {
@@ -214,24 +210,13 @@ func (s *Service) UpdatePartSizesMany(ctx context.Context, fileID uuid.UUID, siz
 	if len(sizes) == 0 {
 		return nil
 	}
-	type partSizeRecord struct {
-		PartNo     int32 `json:"part_no"`
-		PlainSize  int64 `json:"plain_size"`
-		StoredSize int64 `json:"stored_size"`
-	}
-	records := make([]partSizeRecord, 0, len(sizes))
 	for partNo, partSizes := range sizes {
-		records = append(records, partSizeRecord{PartNo: partNo, PlainSize: partSizes[0], StoredSize: partSizes[1]})
-	}
-	encoded, err := json.Marshal(records)
-	if err != nil {
-		return fmt.Errorf("encode file part sizes: %w", err)
-	}
-	_, err = s.queries.UpdateFilePartSizesMany(ctx, sqlcgen.UpdateFilePartSizesManyParams{
-		FileID: dbtypes.UUID(fileID), Parts: encoded,
-	})
-	if err != nil {
-		return fmt.Errorf("update file part sizes: %w", err)
+		if _, err := s.queries.UpdateFilePartSizes(ctx, sqlcgen.UpdateFilePartSizesParams{
+			FileID: dbtypes.UUID(fileID), PartNo: int64(partNo),
+			PlainSize: dbtypes.Int8(partSizes[0]), StoredSize: dbtypes.Int8(partSizes[1]),
+		}); err != nil {
+			return fmt.Errorf("update file part sizes: %w", err)
+		}
 	}
 	if s.cache != nil {
 		stripe := s.cacheStripe(fileID)
@@ -285,7 +270,7 @@ func (s *Service) List(ctx context.Context, in ListInput) ([]*sqlcgen.File, erro
 		}
 		if in.Scope == "recursive" && in.ScopeFolderID != nil {
 			if _, err := s.queries.GetActiveFolderForUser(ctx, sqlcgen.GetActiveFolderForUserParams{FolderID: dbtypes.UUID(*in.ScopeFolderID), UserID: in.UserID}); err != nil {
-				if errors.Is(err, pgx.ErrNoRows) {
+				if errors.Is(err, tddb.ErrNoRows) {
 					return nil, ErrInvalidParent
 				}
 				return nil, fmt.Errorf("validate recursive folder: %w", err)
@@ -342,7 +327,7 @@ func (s *Service) List(ctx context.Context, in ListInput) ([]*sqlcgen.File, erro
 		Search:    search,
 		AfterName: afterName,
 		AfterID:   afterID,
-		PageSize:  in.Limit,
+		PageSize:  int64(in.Limit),
 	})
 	if err != nil {
 		return nil, fmt.Errorf("list files: %w", err)
@@ -360,7 +345,7 @@ func (s *Service) Rename(ctx context.Context, userID int64, fileID uuid.UUID, ex
 		UserID:             userID,
 		ExpectedGeneration: dbtypes.OptionalInt8(expectedGeneration),
 	})
-	if errors.Is(err, pgx.ErrNoRows) {
+	if errors.Is(err, tddb.ErrNoRows) {
 		if expectedGeneration != nil {
 			return nil, ErrPrecondition
 		}
@@ -405,7 +390,7 @@ func (s *Service) Restore(ctx context.Context, userID int64, fileID uuid.UUID) (
 		if err == nil && file.Status == sqlcgen.FileStatusTrashed {
 			return nil, ErrConflict
 		}
-		if err != nil && !errors.Is(err, pgx.ErrNoRows) {
+		if err != nil && !errors.Is(err, tddb.ErrNoRows) {
 			return nil, fmt.Errorf("load restore root: %w", err)
 		}
 		return nil, ErrNotFound
@@ -452,8 +437,7 @@ func (s *Service) invalidateFile(ctx context.Context, userID int64, fileID uuid.
 }
 
 func classifyWriteError(action string, err error) error {
-	var pgErr *pgconn.PgError
-	if errors.As(err, &pgErr) && pgErr.Code == "23505" {
+	if tddb.IsUniqueViolation(err) {
 		return ErrConflict
 	}
 	return fmt.Errorf("%s: %w", action, err)

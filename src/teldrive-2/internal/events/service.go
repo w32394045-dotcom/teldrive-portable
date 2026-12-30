@@ -7,16 +7,13 @@ import (
 	"encoding/base64"
 	"errors"
 	"fmt"
+	"github.com/jackc/pgx/v5/pgtype"
+	tddb "github.com/tgdrive/teldrive/v2/internal/database"
+	"github.com/tgdrive/teldrive/v2/internal/db/sqlcgen"
 	"log/slog"
 	"strings"
 	"sync"
 	"time"
-
-	"github.com/jackc/pgx/v5"
-	"github.com/jackc/pgx/v5/pgtype"
-	"github.com/jackc/pgx/v5/pgxpool"
-
-	"github.com/tgdrive/teldrive/v2/internal/db/sqlcgen"
 )
 
 var (
@@ -67,7 +64,7 @@ type Service struct {
 	closed  bool
 }
 
-func NewService(pool *pgxpool.Pool, logger *slog.Logger, cfg Config) (*Service, error) {
+func NewService(pool *tddb.Pool, logger *slog.Logger, cfg Config) (*Service, error) {
 	if pool == nil {
 		return nil, errors.New("event service requires a database pool")
 	}
@@ -254,8 +251,12 @@ func (s *Service) ListAfter(ctx context.Context, userID, afterID int64, eventTyp
 	if s == nil || s.queries == nil || userID <= 0 || afterID < 0 {
 		return nil, errors.New("invalid event list request")
 	}
+	emptyFilter := int64(0)
+	if len(eventTypes) == 0 {
+		emptyFilter = 1
+	}
 	rows, err := s.queries.ListUserEventsAfter(ctx, sqlcgen.ListUserEventsAfterParams{
-		UserID: userID, AfterID: afterID, EventTypes: eventTypes, EventLimit: s.config.BatchSize,
+		UserID: userID, AfterID: afterID, EventTypesEmpty: emptyFilter, EventTypes: eventTypes, EventLimit: int64(s.config.BatchSize),
 	})
 	if err != nil {
 		return nil, fmt.Errorf("list user events: %w", err)
@@ -300,7 +301,7 @@ func (s *Service) CursorExpired(ctx context.Context, userID, afterID int64) (boo
 	if afterID > state.LastEventID {
 		return false, ErrInvalidCursor
 	}
-	return !state.CursorExists && state.LastEventID > afterID, nil
+	return state.CursorExists == 0 && state.LastEventID > afterID, nil
 }
 
 func (s *Service) IssueTicket(ctx context.Context, userID int64) (Ticket, error) {
@@ -336,7 +337,7 @@ func (s *Service) AuthenticateTicket(ctx context.Context, value string) (int64, 
 	}
 	hash := sha256.Sum256([]byte(value))
 	userID, err := s.queries.GetEventStreamTicketUser(ctx, hash[:])
-	if errors.Is(err, pgx.ErrNoRows) {
+	if errors.Is(err, tddb.ErrNoRows) {
 		return 0, ErrInvalidTicket
 	}
 	if err != nil {

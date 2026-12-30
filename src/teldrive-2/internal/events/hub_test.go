@@ -49,18 +49,6 @@ func TestHubCoalescesAndIsolatesUsers(t *testing.T) {
 	}
 }
 
-func TestReconnectDelayBounds(t *testing.T) {
-	t.Parallel()
-	minimum := 100 * time.Millisecond
-	maximum := 2 * time.Second
-	if got := reconnectDelay(minimum, maximum, 0); got != minimum {
-		t.Fatalf("attempt zero delay = %s", got)
-	}
-	if got := reconnectDelay(minimum, maximum, 100); got != maximum {
-		t.Fatalf("bounded delay = %s", got)
-	}
-}
-
 func TestHubEnforcesPerUserConnectionLimit(t *testing.T) {
 	t.Parallel()
 	hub := NewHub(1)
@@ -81,16 +69,5 @@ func TestHubEnforcesPerUserConnectionLimit(t *testing.T) {
 		t.Fatalf("subscription slot was not released: %v", err)
 	} else {
 		replacementUnsubscribe()
-	}
-}
-
-func TestJitterDelayBounds(t *testing.T) {
-	t.Parallel()
-	base := time.Second
-	for range 100 {
-		got := jitterDelay(base)
-		if got < 800*time.Millisecond || got > 1200*time.Millisecond {
-			t.Fatalf("jittered delay = %s", got)
-		}
 	}
 }

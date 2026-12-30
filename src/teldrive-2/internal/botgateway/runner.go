@@ -4,10 +4,9 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	tddb "github.com/tgdrive/teldrive/v2/internal/database"
 
 	"github.com/gotd/td/tg"
-	"github.com/jackc/pgx/v5/pgxpool"
-
 	"github.com/tgdrive/teldrive/v2/internal/db/sqlcgen"
 	"github.com/tgdrive/teldrive/v2/internal/secureblob"
 	"github.com/tgdrive/teldrive/v2/internal/telegramstore"
@@ -28,7 +27,7 @@ type UploadAwareRunner struct {
 	runBotFunc   func(context.Context, int64, *sqlcgen.Bot, int, func(context.Context, *tg.Client) error) error
 }
 
-func NewUploadAwareRunner(pool *pgxpool.Pool, cipher *secureblob.Cipher, factory *telegramstore.Factory, fallback telegramstore.Runner, downloadBots int, rotation ...string) (*UploadAwareRunner, error) {
+func NewUploadAwareRunner(pool *tddb.Pool, cipher *secureblob.Cipher, factory *telegramstore.Factory, fallback telegramstore.Runner, downloadBots int, rotation ...string) (*UploadAwareRunner, error) {
 	if pool == nil || cipher == nil || factory == nil || fallback == nil || downloadBots < 0 {
 		return nil, ErrUploadRunnerConfiguration
 	}

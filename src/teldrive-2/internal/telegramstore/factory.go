@@ -5,6 +5,7 @@ import (
 	"encoding/hex"
 	"errors"
 	"fmt"
+	tddb "github.com/tgdrive/teldrive/v2/internal/database"
 	"net/url"
 	"strings"
 	"time"
@@ -18,7 +19,6 @@ import (
 	"github.com/gotd/td/telegram/dcs"
 	"github.com/gotd/td/tg"
 	"github.com/jackc/pgx/v5/pgtype"
-	"github.com/jackc/pgx/v5/pgxpool"
 	"golang.org/x/net/proxy"
 	"golang.org/x/time/rate"
 
@@ -210,7 +210,7 @@ type DatabaseClientProvider struct {
 	factory *Factory
 }
 
-func NewDatabaseClientProvider(pool *pgxpool.Pool, cipher *secureblob.Cipher, factory *Factory) (*DatabaseClientProvider, error) {
+func NewDatabaseClientProvider(pool *tddb.Pool, cipher *secureblob.Cipher, factory *Factory) (*DatabaseClientProvider, error) {
 	if pool == nil || cipher == nil || factory == nil {
 		return nil, ErrTelegramConfiguration
 	}

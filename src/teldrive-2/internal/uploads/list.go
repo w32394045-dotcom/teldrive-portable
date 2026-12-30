@@ -39,7 +39,7 @@ func (s *Service) List(ctx context.Context, in ListInput) ([]*sqlcgen.UploadSess
 		State:          state,
 		AfterCreatedAt: dbtypes.OptionalTime(in.AfterCreatedAt),
 		AfterID:        dbtypes.OptionalUUID(in.AfterID),
-		PageSize:       in.Limit,
+		PageSize:       int64(in.Limit),
 	})
 	if err != nil {
 		return nil, fmt.Errorf("list uploads: %w", err)
@@ -74,7 +74,7 @@ func (s *Service) ListParts(ctx context.Context, in ListPartsInput) ([]*sqlcgen.
 	parts, err := s.queries.ListUploadParts(ctx, sqlcgen.ListUploadPartsParams{
 		UploadID:    dbtypes.UUID(in.UploadID),
 		AfterPartNo: after,
-		PageSize:    in.Limit,
+		PageSize:    int64(in.Limit),
 	})
 	if err != nil {
 		return nil, fmt.Errorf("list upload parts: %w", err)

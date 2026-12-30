@@ -6,11 +6,11 @@ import (
 	"encoding/binary"
 	"errors"
 	"fmt"
+	tddb "github.com/tgdrive/teldrive/v2/internal/database"
 	"slices"
 	"strings"
 
 	"github.com/google/uuid"
-	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgtype"
 
 	"github.com/tgdrive/teldrive/v2/internal/db/sqlcgen"
@@ -53,7 +53,7 @@ func (s *Service) BulkTrash(ctx context.Context, userID int64, rawIDs []uuid.UUI
 		return nil, fmt.Errorf("begin bulk trash: %w", err)
 	}
 	defer tx.Rollback(ctx)
-	queries := s.queries.WithTx(tx)
+	queries := sqlcgen.New(tx)
 	fileIDs := pgUUIDs(ids)
 
 	roots, err := queries.LockActiveFiles(ctx, sqlcgen.LockActiveFilesParams{UserID: userID, FileIds: fileIDs})
@@ -114,12 +114,12 @@ func (s *Service) bulkMove(ctx context.Context, userID int64, rawIDs []uuid.UUID
 		return nil, fmt.Errorf("begin bulk move: %w", err)
 	}
 	defer tx.Rollback(ctx)
-	queries := s.queries.WithTx(tx)
+	queries := sqlcgen.New(tx)
 
 	if parentID != nil {
 		if _, err := queries.LockActiveFolder(ctx, sqlcgen.LockActiveFolderParams{
 			FolderID: dbtypes.UUID(*parentID), UserID: userID,
-		}); errors.Is(err, pgx.ErrNoRows) {
+		}); errors.Is(err, tddb.ErrNoRows) {
 			return nil, ErrInvalidParent
 		} else if err != nil {
 			return nil, fmt.Errorf("lock bulk move destination: %w", err)
@@ -253,13 +253,20 @@ func (s *Service) bulkMove(ctx context.Context, userID int64, rawIDs []uuid.UUID
 		}
 	}
 
-	updatedRows, err := queries.MoveFilesWithNames(ctx, sqlcgen.MoveFilesWithNamesParams{
-		ParentID: dbtypes.OptionalUUID(parentID), UserID: userID,
-		ExpectedGeneration: dbtypes.OptionalInt8(expectedGeneration), FileIds: pgUUIDs(ids),
-		Names: names,
-	})
-	if err != nil {
-		return nil, classifyWriteError("move files", err)
+	updatedRows := make([]*sqlcgen.File, 0, len(ids))
+	for index, id := range ids {
+		row, moveErr := queries.MoveFileWithName(ctx, sqlcgen.MoveFileWithNameParams{
+			ParentID: dbtypes.OptionalUUID(parentID), Name: names[index],
+			FileID: dbtypes.UUID(id), UserID: userID,
+			ExpectedGeneration: dbtypes.OptionalInt8(expectedGeneration),
+		})
+		if errors.Is(moveErr, tddb.ErrNoRows) {
+			continue
+		}
+		if moveErr != nil {
+			return nil, classifyWriteError("move files", moveErr)
+		}
+		updatedRows = append(updatedRows, row)
 	}
 	if len(updatedRows) != len(ids) {
 		if expectedGeneration != nil {

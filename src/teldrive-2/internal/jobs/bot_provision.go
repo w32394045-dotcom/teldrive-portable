@@ -4,17 +4,14 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"github.com/tgdrive/teldrive/v2/internal/bots"
+	tddb "github.com/tgdrive/teldrive/v2/internal/database"
+	"github.com/tgdrive/teldrive/v2/internal/db/sqlcgen"
+	"github.com/tgdrive/teldrive/v2/internal/telegramstore"
 	"log/slog"
 	"strings"
 	"sync"
 	"time"
-
-	"github.com/jackc/pgx/v5/pgxpool"
-	"github.com/riverqueue/river"
-
-	"github.com/tgdrive/teldrive/v2/internal/bots"
-	"github.com/tgdrive/teldrive/v2/internal/db/sqlcgen"
-	"github.com/tgdrive/teldrive/v2/internal/telegramstore"
 )
 
 const BotProvisionKind = "teldrive_provision_bots"
@@ -28,26 +25,26 @@ type BotProvisionArgs struct {
 
 func (BotProvisionArgs) Kind() string { return BotProvisionKind }
 
-func (BotProvisionArgs) InsertOpts() river.InsertOpts {
-	return river.InsertOpts{Queue: CleanupQueue, MaxAttempts: 3, Priority: 2, UniqueOpts: river.UniqueOpts{ByArgs: true}}
+func (BotProvisionArgs) InsertOpts() InsertOpts {
+	return InsertOpts{Queue: CleanupQueue, MaxAttempts: 3, Priority: 2, UniqueOpts: UniqueOpts{ByArgs: true}}
 }
 
 type BotProvisionWorker struct {
-	river.WorkerDefaults[BotProvisionArgs]
+	WorkerDefaults[BotProvisionArgs]
 	queries *sqlcgen.Queries
 	bots    *bots.Service
 	inviter telegramstore.BotInviter
 }
 
-func NewBotProvisionWorker(pool *pgxpool.Pool, botService *bots.Service, inviter telegramstore.BotInviter) *BotProvisionWorker {
+func NewBotProvisionWorker(pool *tddb.Pool, botService *bots.Service, inviter telegramstore.BotInviter) *BotProvisionWorker {
 	return &BotProvisionWorker{queries: sqlcgen.New(pool), bots: botService, inviter: inviter}
 }
 
-func (w *BotProvisionWorker) Timeout(*river.Job[BotProvisionArgs]) time.Duration {
+func (w *BotProvisionWorker) Timeout(*Task[BotProvisionArgs]) time.Duration {
 	return 30 * time.Minute
 }
 
-func (w *BotProvisionWorker) Work(ctx context.Context, job *river.Job[BotProvisionArgs]) error {
+func (w *BotProvisionWorker) Work(ctx context.Context, job *Task[BotProvisionArgs]) error {
 	if w == nil || w.queries == nil || w.bots == nil || w.inviter == nil || job.Args.UserID <= 0 {
 		return ErrBotProvisionNotConfigured
 	}

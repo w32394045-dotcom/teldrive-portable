@@ -4,14 +4,12 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	tddb "github.com/tgdrive/teldrive/v2/internal/database"
 	"maps"
 	"slices"
 	"time"
 
 	"github.com/google/uuid"
-	"github.com/jackc/pgx/v5/pgxpool"
-	"github.com/riverqueue/river"
-
 	"github.com/tgdrive/teldrive/v2/internal/db/sqlcgen"
 	"github.com/tgdrive/teldrive/v2/internal/dbtypes"
 )
@@ -26,27 +24,27 @@ type TrashCleanupSweepArgs struct {
 
 func (TrashCleanupSweepArgs) Kind() string { return TrashCleanupSweepKind }
 
-func (TrashCleanupSweepArgs) InsertOpts() river.InsertOpts {
-	return river.InsertOpts{Queue: CleanupQueue, MaxAttempts: 3, Priority: 1}
+func (TrashCleanupSweepArgs) InsertOpts() InsertOpts {
+	return InsertOpts{Queue: CleanupQueue, MaxAttempts: 3, Priority: 1}
 }
 
 type TrashCleanupWorker struct {
-	river.WorkerDefaults[TrashCleanupSweepArgs]
-	pool    *pgxpool.Pool
+	WorkerDefaults[TrashCleanupSweepArgs]
+	pool    *tddb.Pool
 	queries *sqlcgen.Queries
 	service PurgeService
 	now     func() time.Time
 }
 
-func NewTrashCleanupWorker(pool *pgxpool.Pool, service PurgeService) *TrashCleanupWorker {
+func NewTrashCleanupWorker(pool *tddb.Pool, service PurgeService) *TrashCleanupWorker {
 	return &TrashCleanupWorker{pool: pool, queries: sqlcgen.New(pool), service: service, now: time.Now}
 }
 
-func (w *TrashCleanupWorker) Timeout(*river.Job[TrashCleanupSweepArgs]) time.Duration {
+func (w *TrashCleanupWorker) Timeout(*Task[TrashCleanupSweepArgs]) time.Duration {
 	return 2 * time.Hour
 }
 
-func (w *TrashCleanupWorker) Work(ctx context.Context, job *river.Job[TrashCleanupSweepArgs]) error {
+func (w *TrashCleanupWorker) Work(ctx context.Context, job *Task[TrashCleanupSweepArgs]) error {
 	if w == nil || w.pool == nil || w.service == nil {
 		return ErrTrashCleanupNotConfigured
 	}

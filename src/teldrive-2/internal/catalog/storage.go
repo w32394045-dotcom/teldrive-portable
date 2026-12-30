@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"github.com/tgdrive/teldrive/v2/internal/dbtypes"
 	"time"
 
 	"github.com/tgdrive/teldrive/v2/internal/db/sqlcgen"
@@ -89,31 +90,34 @@ func (s *Service) StorageDashboard(ctx context.Context, userID int64) (StorageDa
 		return StorageDashboard{}, err
 	}
 
+	cleanupTrash := dbtypes.Int64(cleanup.TrashBytes)
+	cleanupStale := dbtypes.Int64(cleanup.StaleUploadBytes)
 	result := StorageDashboard{
 		Summary: StorageSummary{
-			LogicalBytes: totals.LogicalBytes,
+			LogicalBytes: dbtypes.Int64(totals.LogicalBytes),
 			ActiveFiles:  totals.ActiveFiles, ActiveFolders: totals.ActiveFolders,
-			TrashedFiles: totals.TrashedFiles, TrashBytes: totals.TrashBytes,
+			TrashedFiles: totals.TrashedFiles, TrashBytes: dbtypes.Int64(totals.TrashBytes),
 		},
 		Categories: categories,
 		Cleanup: StorageCleanupStatistics{
-			TrashBytes: cleanup.TrashBytes, StaleUploadBytes: cleanup.StaleUploadBytes,
-			StaleUploads:          cleanup.StaleUploads,
-			TotalReclaimableBytes: cleanup.TrashBytes + cleanup.StaleUploadBytes,
+			TrashBytes: cleanupTrash, StaleUploadBytes: cleanupStale,
+			StaleUploads:          dbtypes.Int64(cleanup.StaleUploads),
+			TotalReclaimableBytes: cleanupTrash + cleanupStale,
 		},
 		Growth:   make([]StorageGrowthPoint, 0, len(growthRows)),
 		Channels: make([]StorageChannelStatistic, 0, len(channelRows)),
 		Activity: make([]StorageActivity, 0, len(activityRows)),
 	}
 	for _, row := range growthRows {
+		day, _ := time.Parse("2006-01-02", dbtypes.String(row.Day))
 		result.Growth = append(result.Growth, StorageGrowthPoint{
-			Day: row.Day.Time.UTC(), AddedBytes: row.AddedBytes, LogicalBytes: row.LogicalBytes,
+			Day: day.UTC(), AddedBytes: dbtypes.Int64(row.AddedBytes), LogicalBytes: dbtypes.Int64(row.LogicalBytes),
 		})
 	}
 	for _, row := range channelRows {
 		item := StorageChannelStatistic{
-			ChannelID: row.ChannelID, Name: row.Name, Selected: row.Selected, Health: row.Health,
-			PartCount: row.PartCount, StoredBytes: row.StoredBytes,
+			ChannelID: row.ChannelID, Name: row.Name, Selected: row.Selected, Health: string(row.Health),
+			PartCount: dbtypes.Int64(row.PartCount), StoredBytes: dbtypes.Int64(row.StoredBytes),
 		}
 		if row.LastCheckedAt.Valid {
 			value := row.LastCheckedAt.Time.UTC()

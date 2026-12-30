@@ -6,6 +6,7 @@ import (
 	"time"
 
 	"github.com/tgdrive/teldrive/v2/internal/db/sqlcgen"
+	"github.com/tgdrive/teldrive/v2/internal/dbtypes"
 )
 
 type DailyStatistic struct {
@@ -26,11 +27,12 @@ func (s *Service) Statistics(ctx context.Context, userID int64, days int32) ([]D
 	}
 	items := make([]DailyStatistic, 0, len(rows))
 	for _, row := range rows {
-		if !row.Day.Valid {
-			return nil, fmt.Errorf("query upload statistics: invalid day")
+		day, parseErr := time.Parse("2006-01-02", dbtypes.String(row.Day))
+		if parseErr != nil {
+			return nil, fmt.Errorf("query upload statistics: invalid day %v", row.Day)
 		}
 		items = append(items, DailyStatistic{
-			Date: row.Day.Time, UploadedBytes: row.UploadedBytes, CompletedFiles: row.CompletedFiles,
+			Date: day, UploadedBytes: int64(row.UploadedBytes), CompletedFiles: int64(row.CompletedFiles),
 		})
 	}
 	return items, nil

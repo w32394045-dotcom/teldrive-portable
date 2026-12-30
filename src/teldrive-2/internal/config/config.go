@@ -11,6 +11,7 @@ import (
 	"time"
 
 	"github.com/tgdrive/teldrive/v2/internal/database"
+	"github.com/tgdrive/teldrive/v2/internal/datadir"
 	"github.com/tgdrive/teldrive/v2/internal/size"
 )
 
@@ -121,6 +122,10 @@ type Cache struct {
 }
 
 type Config struct {
+	// DataDir is the fixed directory for the SQLite database, backups, logs,
+	// settings and device registry. Empty uses the per-user default
+	// (%LOCALAPPDATA%\Teldrive on Windows).
+	DataDir    string          `koanf:"data-dir" default:"" description:"Fixed directory for database, backups, logs and settings"`
 	HTTP       HTTP            `koanf:"http"`
 	Database   database.Config `koanf:"database"`
 	Telegram   Telegram        `koanf:"telegram"`
@@ -138,6 +143,9 @@ func Default() Config {
 	if err := applyDefaults(&cfg); err != nil {
 		panic(err)
 	}
+	if strings.TrimSpace(cfg.DataDir) == "" {
+		cfg.DataDir = datadir.Default()
+	}
 	return cfg
 }
 
@@ -147,9 +155,6 @@ func (c Config) Validate() error {
 	}
 	problems := validateTaggedFields(c)
 
-	if c.Database.MinConnections > c.Database.MaxConnections {
-		problems = append(problems, "database min connections cannot exceed max connections")
-	}
 	for _, proxy := range c.HTTP.TrustedProxies {
 		value := strings.TrimSpace(proxy)
 		if _, err := netip.ParseAddr(value); err != nil {

@@ -1,0 +1,286 @@
+---
+name: teldrive-v3-migration
+description: Continue the Teldrive Portable v3 rework: remove the GUI exe, replace PostgreSQL with an embedded SQLite single-file store while keeping every feature, move data to a fixed directory, persist login, keep automatic Telegram backup upload working, and make WebDAV drive mapping reliable. Use when working on Teldrive Portable v3, its SQLite migration, database backup upload, or WebDAV mount fixes, including after context compaction or in a new session.
+whenToUse: 任何涉及 Teldrive Portable v3 / 去 PostgreSQL / SQLite 迁移 / 数据持久化 / 自动备份上传 / WebDAV 挂载修复的任务，或上下文被压缩后继续该项目时。
+---
+
+# Teldrive Portable v3 — PostgreSQL → SQLite 重构与稳定性修复
+
+> 用户已明确同意做这次大改，全部功能必须保留。用户对现有 GUI 和 PostgreSQL 极度不满（"越用越恶心"）。
+> 本 skill 是压缩会话后的唯一权威上下文；开工前通读，改完代码同步更新本文件。
+
+## 0. 用户确认的最终决策（不要再问，直接照做）
+
+1. **删除 `teldrive-gui.exe`** 和整个原生窗口/托盘/自绘窗口方案。不引入 WebView2，不做浏览器套壳。
+   - 只保留 `teldrive.exe` 单入口：双击 → 启动服务 → 用系统默认浏览器打开网页界面。
+   - 控制台入口可用（用户已接受），关闭控制台窗口/Ctrl+C 即停止服务；不要弹黑窗子进程。
+   - 再次双击：若服务已在运行，只打开浏览器页面，不启动第二份服务。
+   - `internal/desktop` 里仍被服务端使用的部分（文件夹选择 `ChooseFolder`、剪贴板 `CopyToClipboard`、必要时的提示框）**不要删**，只移除窗口/托盘壳；`cmd/teldrive-gui`、`internal/desktop` 的窗口文件、`desktop.Run/FocusExisting/Stop`、tray、`appwindow` 等由 GUI 入口专属的代码删除或精简。
+   - 删除 `teldrive-gui.exe` 的构建、打包、校验、文档引用（`.github/workflows/release.yml`、`tools/make_bundle.py`、`tools/verify_bundle.py`、README、使用说明、release-notes）。
+2. **彻底去掉 PostgreSQL，换成进程内单文件 SQLite**（不是手写 JSON 做主存储；JSON 只留给配置/导出清单）。
+   - 驱动用纯 Go 的 `modernc.org/sqlite`，必须保持 `CGO_ENABLED=0` 的静态便携构建。
+   - 一个数据文件，如 `data\teldrive.db`（外加 WAL/SHM 伴生文件）。
+   - **全部功能保留**：Telegram 登录、保持登录、文件/文件夹、上传下载、搜索、分享、API 密钥、用户/角色/多用户、WebDAV、局域网伴侣访问申请制、设备令牌、备份与恢复（含加密与内容勾选）、设置金库、后台/定期任务、事件、幂等、审计、视图状态、五种语言等。
+3. **数据目录移出解压包并固定**：推荐 `%LOCALAPPDATA%\Teldrive\`（可在文档/设置里写明路径）。解压新包、换 exe、移动程序、重启电脑都不能碰数据。
+   - 数据文件不存在才新建；存在就直接打开。
+   - schema 迁移按版本号增量执行、幂等；迁移前自动备份；失败就停下报错，**绝不删库重建、绝不自动重置**。
+   - 第一次升级时自动发现旧便携包里的 `data\pgdata`（例如 `Downloads\teldrive-2-win64 (4)`）并把 Postgres 数据导入 SQLite；原目录保留不动；导入后做数量校验。
+   - 重置只能是用户明确确认的操作。
+4. **登录真正持久化**：会话/用户/刷新 token 存在 SQLite；本地服务另外把凭据记在数据目录的受限文件里；默认保持登录。端口默认固定 18787，端口变化也不能让用户莫名掉登录。
+5. **备份自动上传是核心需求**：现有"数据库备份"功能必须适配 SQLite 并**自动上传**。
+   - 定时快照（单文件 SQLite 一致性快照，如 `VACUUM INTO` 或停写/WAL checkpoint 后复制）→ 按现有备份设置上传到 Telegram 频道；支持内容勾选（用户、加密密钥等）与可选 AES-256-GCM + PBKDF2(60 万次) 密码加密。
+   - 服务端后台自动执行，不依赖浏览器/页面开着；失败有重试、日志和状态可见；不阻塞正常写入（短事务/快照复制，不在长事务里做网络 IO）。
+   - 保留手动备份、手动恢复（输入确认 "restore"）、覆盖/合并策略，以及恢复时对上传中任务的保护。
+   - 本地也要有滚动备份（每次 schema 升级前 + 定时），防止迁移/断电把唯一文件写坏。
+6. **WebDAV 挂载要一次弄好、稳定可用**：用户原话"注册挂载的时候就给他弄好，不要动不动就会出现挂载不上的问题"。
+   - 目前实现：`internal/app/system.go` 的 `serveMount`/`mount`/`ensureMountKey`/`mountURL`，`internal/sysintegration/sysintegration.go` 的 `Mount`（`net use <盘符> http://127.0.0.1:<port>/webdav /user:<user> <password> /persistent:yes`）、`MountStatus`、`Unmount`、`CheckPrerequisites`、`Elevate`。前置条件依赖 Windows `WebClient` 服务自动启动、`HKLM\SYSTEM\CurrentControlSet\Services\WebClient\Parameters` 的 `BasicAuthLevel=2`、`FileSizeLimitInBytes≥1GB`。
+   - 必须修到可靠：挂载/注册时自动检查并修复前置条件（需要 UAC 时清楚提示并只对必要操作提权，不要让整个服务/映射在管理员令牌里创建导致资源管理器看不到盘符）；选择可用盘符；使用 Windows WebDAV 重定向器能稳定识别的地址形式（如 `\\127.0.0.1@<port>\DavWWWRoot` 或实测可行的 URL 形式）；`net use` 带正确凭据并 `/persistent:yes`；处理已存在/残留映射、重启后掉盘（开机自启时等服务起来后再挂，失败可重试）；修复重复执行不破坏状态；挂载失败要显示 `net use` 原文和诊断；排查 WebClient 被停/大文件限制/凭据变更/端口变化（旧挂载地址失效）、API key 被吊销后自动重建。
+   - 给 WebDAV 服务端本身补大文件、中文路径、断线重连的测试。
+   - 需要用户复现时问清报错原文/现象；能在本机复现就自己复现并修。
+
+## 1. 架构决定（维护性/并发/可控性）
+
+- 选 SQLite 而不是手写 JSON 的理由：事务/崩溃恢复/并发控制/索引/外键/分页/全文搜索由数据库保证；JSON 手写持久层在并发、断电半写、丢更新上 bug 面大得多。
+- 并发与性能配置（必须落实）：
+  - `PRAGMA journal_mode=WAL; PRAGMA synchronous=NORMAL; PRAGMA foreign_keys=ON; PRAGMA busy_timeout=5000;`
+  - 单写多读：写连接池限制 1（或应用层串行化写事务）；读用独立连接池；写事务短小，**绝不在数据库事务里做 Telegram/网络 IO**。
+  - 批量写入（文件扫描入库、上传分片记录、事件等按批提交）；避免轮询式任务队列。
+  - 全文搜索用 FTS5。
+  - 数据库文件只能在本地磁盘（不放 OneDrive/网络盘）。
+- River（PostgreSQL 专用队列）替换为持久化任务表 + worker：
+  - 原子领取：`UPDATE jobs SET status='running', ... WHERE id = (SELECT id FROM jobs WHERE status='queued' ... ORDER BY ... LIMIT 1) RETURNING ...`（SQLite 不支持 PG 的 `FOR UPDATE SKIP LOCKED`）。
+  - 保留任务管理 API/界面语义：队列暂停/恢复、定期任务、备份任务、清理任务（孤儿分片、回收站、事件、上传源等）、失败重试/退避/超时；服务重启后未完成任务继续。
+- 需移除的 pg 专属：`pgx`、`sqlc` 的 postgresql 引擎/`pgx/v5` 生成、PostgreSQL 迁移执行器（goose 等）、advisory lock、`JSONB`/数组/`gen_random_uuid()`/`ILIKE`/`DISTINCT ON`/部分索引等改写为 SQLite 等价（JSON 用 TEXT+json 函数或表结构，ID 用应用生成 UUID，布尔/时间统一格式，锁用 DB 表或单写者模型）。
+- 可以不用把所有 `sqlcgen` 接口推倒重写：可在保持 repository 接口不变的前提下替换实现，或把 `sqlc.yaml` 改为 sqlite 引擎重新生成（生成代码不手改）。以最小爆炸半径、可测试为准。
+
+## 2. 代码现状与关键位置（开工先核对）
+
+- 仓库根：`C:\Users\ptfm\Documents\deepseek-harness\default-workspace`；Go 模块 `src/teldrive-2/`；打包脚本 `tools/`。
+- 最后旧版：`v2.6.0`，commit `626fd2b`（原生窗口 + GUI 启动器修复），release 已由 CI 成功构建。**PostgreSQL 线冻结在 v2.6.0，不再投入**，新改造做 v3.0.0。
+- 迁移来源：`src/teldrive-2/db/migrations`（7 个 `.sql`）、`db/queries`（12 个文件：auth/channels/events/files/idempotency/jobs/shares/storage/system/uploads/view_states/audit）、`internal/db/sqlcgen`（17 个 .go，约 236KB）、`sqlc.yaml`（engine: postgresql, sql_package: pgx/v5）。约 **52 个文件**引用 `sqlcgen`/`pgx`。
+- River 引用文件：`internal/api/handler_jobs.go`、`handler_periodic_jobs.go`、`internal/app/app.go`、`internal/database/database.go`、`internal/jobs/{api,backup,bot_provision,cleanup,event_cleanup,management,orphan_cleanup,purge,runtime,trash_cleanup,upload_source}.go`、`internal/secureblob/cipher.go`（以实际 grep 为准）。
+- 便携启动：`internal/bundled/bundled.go`（`Detect`/`EnsureKeys`/`Launcher`/`Prepare`/`ensureCluster`/`startPostgres`/`StopPostgres`/端口选择在 `port.go`），`cmd/teldrive/launcher.go`、`main.go`、`console_windows.go`。改为 SQLite 后这些 pg 生命周期代码全部删除，只保留密钥生成、端口选择、打开浏览器、单实例探测。
+- 应用组装：`internal/app/app.go` 新建 DB、服务、HTTP 路由、workers；`internal/database/database.go` 初始化连接池/River；`internal/authn` 会话/API key；`internal/config` 配置（`database.url` 等 pg 配置要清理或废弃）。
+- 数据/设置：`internal/vault`（金库）、`internal/backup`（备份）、`internal/lanaccess`（局域网设备）、`internal/webdav`（WebDAV）、`internal/app/{backup,vault,lan,system,desktop_api,...}.go` 额外 HTTP 面。
+- 前端：`ui/`（React 19 + Vite），`ui/src/api/client.ts` 已修复 `openapi-fetch` 请求头保留 bug（`withCredentials(input, init)` 先复制 `Request.headers` 再追加 X-Api-Key/X-Teldrive-Device 等）。**不要回退该修复**；TypeSpec/`openapi/`/`internal/api/gen/`/`ui/src/api/schema.ts` 由生成器拥有，不手改。
+- CLI 子命令/测试辅助：`internal/testutil`、集成测试原本用 Podman+Postgres harness（`scripts/test-postgres.sh`），迁 SQLite 后需提供 SQLite 集成/并发测试；纯单元测试 `go test -count=1 -short ./...` 目前 37 个包能过。
+- 数据目录现状：便携包 `data/` 内有 `pgdata`、`port`、`initdb.log`、`postgres.log`、`teldrive-gui.log`、`settings`/`vault` 等；新方案统一搬到固定目录，旧包 `data/pgdata` 只读导入。
+
+## 3. 实施顺序（建议，保持每步可构建可测试）
+
+1. **止血/冻线**：保留 v2.6.0 标签不动；删 `teldrive-gui.exe` 构建与打包链、相关文档；只留 `teldrive.exe` 入口与浏览器打开逻辑。把便携启动器里的 pg 生命周期代码标记待删。
+2. **固定数据目录 + 配置/密钥迁移**：实现数据目录解析（`%LOCALAPPDATA%\Teldrive` 优先，允许配置覆盖）；首次运行如新目录无数据则找旧包 `data\pgdata`/配置并迁移；`EnsureKeys` 逻辑适配新位置；所有日志、端口文件、设置、金库、备份索引都指向新目录；写清楚路径。
+3. **SQLite 存储层**：
+   - 新 schema/migrations（SQLite 方言），表覆盖现有全部实体与索引；启用 WAL/外键/busy_timeout；连接池单写多读。
+   - 替换 `internal/database`、`sqlc.yaml` 生成、所有 `sqlcgen`/`pgx` 调用（52 个文件）；
+   - 先跑通 app 启动、用户/会话/设置/登录持久化，再逐模块：files/folders、uploads、shares、channels、bots、events、idempotency、audit、view_states、storage（局域网设备/凭据/挂载）、jobs。
+4. **任务队列替换**：用 SQLite `jobs` 表 + worker 替代 River；覆盖 backup、cleanup、orphan、purge、trash、event_cleanup、bot_provision、upload_source 等；保留 API/UI。
+5. **备份适配与自动上传**：SQLite 一致性快照（`VACUUM INTO`/checkpoint+复制）→ 现有备份封装（勾选内容/可选密码 AES-GCM/PBKDF2）→ 定时自动上传 Telegram 频道；恢复流程适配（手动确认、覆盖/合并、上传中保护）；本地滚动备份（升级前必做）。
+6. **WebDAV 挂载修复**：按第 0.6 节重做挂载流程与前置条件修复；补服务端稳定性测试。
+7. **Postgres → SQLite 数据迁移工具**：用 pgx 只读连接旧库，导出/导入全部表（用户、会话、API keys、channels、bots、files、folders、shares、upload_sessions/parts、jobs、periodic、events、idempotency、audit、view_states、settings、lan devices、storage/mount creds、backup settings 等），做行数/抽样校验；旧库任何情况下不改写。默认自动发现最新旧包数据并导入，导入前备份新库。
+8. **清理与收尾**：删除 `pgsql/` 打包（约 100MB）、pg 依赖/配置/文档/脚本；更新 README、使用说明（`tools/make_bundle.py`）、release-notes、verify_bundle（不再要求 pg、不再有 gui exe）；版本 v3.0.0。
+9. **测试/压测/发布**：见第 5、6 节。
+
+## 4. 数据目录、迁移与登录细节
+
+- 固定数据目录下建议布局：`teldrive.db`、`teldrive.db-wal`、`teldrive.db-shm`、`backups/`、`logs/`、`vault*`、`settings*`、`port`（如保留）。
+- 启动流程：定位数据目录 → 若无 `teldrive.db` 且发现旧数据 → 备份/导入 → 打开 SQLite → `PRAGMA integrity_check`（快速）→ 应用增量 schema 迁移（前备份）→ 启动服务 → 打开浏览器 → 单实例判断（运行中则只打开页面）。
+- 数据库损坏/迁移失败处理：保留原文件 + 备份，报明确错误，不自动删除/重建。给出恢复说明（用备份文件替换）。
+- 登录：SQLite 里 session/refresh token 持久化；额外本地凭据文件（0600 或 Windows ACL 收紧）供本地服务自动登录/恢复；端口固定 18787（被占用时新实例不应悄悄换端口让 cookie 失效——先探测旧实例，若只是端口被别的程序占用要提示/顺延但本地凭据不依赖 origin）。
+- 如果用户从旧包迁移：config 里 signing-key/data-key 必须一并带走（否则旧加密数据/备份解不开）；旧 `data\pgdata` 保留只读；多份旧包时选最新/提示。
+
+## 5. 验收清单（definition of done）
+
+- [ ] 包内只有一个 exe（`teldrive.exe`）+ `pgsql/` 已删除；双击启动无黑窗子进程、无 5433 监听、无 initdb，首次打开秒级；浏览器自动弹出网页界面；退出干净（任务/数据库关闭）。
+- [ ] 连续启动多次、重启电脑后启动、把 exe 复制到新文件夹运行、解压新版本覆盖：`teldrive.db` 不被重建，文件/用户/设置/局域网设备/备份设置/WebDAV 配置都在。
+- [ ] 登录保持：关浏览器/重启服务/重启电脑/换端口后仍自动登录（或保持登录开关默认开启时免重新登录）。
+- [ ] 已有旧 `data\pgdata` 数据能自动/手动迁移到 SQLite，数量校验通过，原目录不动；迁移失败不破坏原数据。
+- [ ] 全部 API/UI 功能回归：Telegram 登录/验证码/二步验证、文件列表/上传/下载/重命名/移动/删除/搜索/分享、API 密钥、用户角色、WebDAV 读写、局域网申请/批准/撤销、备份/恢复/加密/勾选、金库、后台任务（暂停/恢复/重试/重启续跑）、事件/审计、五语言。
+- [ ] 自动备份上传：按计划在后台生成 SQLite 快照并上传 Telegram 频道，带加密/勾选设置，服务端完成不依赖浏览器；失败重试/日志/状态可见；恢复流程通过（含输入确认、覆盖/合并、上传中保护）；本地升级前备份存在。
+- [ ] 并发/性能：WAL 下多任务并发上传+浏览+搜索+WebDAV+局域网访问无明显阻塞/死锁/丢更新；单写队列不超时；批量入库；`PRAGMA integrity_check` ok；杀进程/断电后重启数据完整、任务可续。
+- [ ] WebDAV：从零（WebClient 未开、BasicAuthLevel=1、FileSizeLimit 小）点一次挂载即自动修复并成功挂上；重启后自动重连/可见；重复挂载/卸载不残留；凭据被吊销自动重建；失败时有清晰 `net use` 原文/诊断；资源管理器可见盘符（注意不要以管理员令牌创建映射）；大文件/中文路径/断线正常。
+- [ ] 诊断：所有错误有日志（固定数据目录 logs），一键/文档化获取状态（版本、数据目录、DB 完整性、端口、WebDAV 前置条件、最近任务）。
+- [ ] `go build ./...`、`go vet ./internal/... ./cmd/...`、`go test -count=1 -short ./...`、UI `tsc`/`vite build` 通过；新增 SQLite 迁移/并发/备份/WebDAV 测试与 UI E2E。
+- [ ] 文档/Release/CI 全更新（无 gui exe、无 pgsql、数据目录说明、升级/迁移说明、v3.0.0 release notes），发布并验证资产。
+
+## 6. 这台机器与仓库的"烂事儿"（踩过的坑，别再犯）
+
+- 工作区 `C:\Users\ptfm\Documents\deepseek-harness\default-workspace`；`src/teldrive-2` 下有 `AGENTS.md`：SQL/TypeSpec 生成物不得手改；SQL 改动后按 `just generate-db` 流程（原项目脚本，迁 SQLite 后按新流程调整）。
+- **不要动用户正在运行的便携包**：截至 2026-12-30 19:06，用户在跑 `C:\Users\ptfm\Downloads\teldrive-2-win64 (4)\teldrive-2-win64\teldrive.exe`（PID 5376，5433/18787），并且 `Downloads` 里存在 (2)(3)(4) 多个旧包和 zip；做实验先复制到工作区 `repro\`，完事停止并删除；绝不在用户目录里反复起停/杀库。
+- 之前教训：我并发验证 v2.5.1 的 `teldrive.exe` 与用户启动撞车 + 误判；真正根因是 GUI 无控制台启动 `pg_ctl` 弹控制台窗口、Go 输出管道被 postgres 继承导致 `pg_ctl` 永不返回。v2.6.0 已修（`internal/bundled/process_windows.go` 的 `CREATE_NO_WINDOW`；`startPostgres` 只在 `l.out` 是 `*os.File` 时才重定向；`waitPostgres` TCP 就绪等待）。这些 pg 相关代码在 v3 全部删除。
+- 用户机器数据：`Downloads\teldrive-2-win64 (4)` 的 `pgdata` 创建于 2026-12-30 18:57（今天重新生成过）；(3) 的 pgdata 创建于 10-17（有旧数据）。迁移工具应能找到并导入（默认最新有数据的旧包，或让用户选）。
+- Go 环境：`C:\Users\ptfm\sdk\go`；模块缓存 `C:\Users\ptfm\go\pkg\mod` 部分已下载；网络慢时用 `$env:GOPROXY="https://goproxy.cn,direct"; $env:GOSUMDB="off"`，缓存热后可用 `GOPROXY=off`；**不要把 go 输出管道给 `Select-Object -First`（会杀进程导致假失败/挂起），重定向到日志文件**。
+- UI 构建：Node 在 `C:\Users\ptfm\.dsh\dsh-runtimes\dsh-primary-runtime\dependencies\node\bin\node.exe`；`ui` 下 `node node_modules/vite/bin/vite.js build`（约 50s，rolldown；产物含 .br）；tsc 用 `node node_modules/typescript/bin/tsc`；Playwright 用 Chrome Beta `C:\Program Files\Google\Chrome Beta\Application\chrome.exe`。Python 在 `...\dependencies\python\python.exe`（有 Pillow）。
+- **PowerShell 5.1 编码坑**：不要用 PowerShell `Get-Content/Set-Content` 改 UTF-8 源码（会乱码）；用 read/edit/write 工具或 Python/Node 脚本。PowerShell 原生命令行 stderr 存在时 `$LASTEXITCODE` 可能显示非 0，要看真实输出。
+- 用户跑的是 Windows 10/11；无 Edge/Chrome stable，仅 Chrome Beta；DSH 启动的 GUI 进程托盘 `Shell_NotifyIcon` 会 `Access is denied`（权限环境问题，不是用户桌面问题）；原生窗口自检用进程自身 `PrintWindow`（注意 DPI 感知，150% 缩放下物理 960x705）。v3 无 GUI 窗口，不再需要这些。
+- Git/GitHub：`C:\Users\ptfm\.dsh\github.json` 现在是 v2 结构：`accounts[]`，每个 `keys[0].token`；用 `login -eq 'w32394045-dotcom'` 的 token 做 Basic 认证：`git -c "http.extraheader=Authorization: Basic $b64" push origin main`（`x-access-token:<token>`）；tag 推送触发 `.github/workflows/release.yml`（windows-latest，构建 UI+exe、下载 PG（v3 要删）、打包 zip、verify、发 release，约 10+ 分钟；release notes 取自 `.github/release-notes.md`，必须在打 tag 前写好）。GitHub 工具调用要同时传 `account="w32394045-dotcom"`、`apiKey="key1"`。
+- 打包：`tools/make_bundle.py`（内置 README/使用说明文本，含配置模板）、`tools/make_zip.py`、`tools/verify_bundle.py`（当前强制要求 `teldrive-gui.exe` 且 >20MB，v3 要改掉；禁止真实密钥/运行数据/.bat）。`git status` 里有大量无关未跟踪文件/目录（`ci-lab*`、`nyaasi-onimai*` 等），**只 add 本任务的改动**；不要提交 `repro/`、`src/teldrive-2/tools/_*`。
+- 发布前验证：本地可先用 `repro` 复制包 + `Start-Process`/`cmd /c start` 启动新 exe；确认无残留进程/端口；本地日志中文乱码只是 PowerShell 显示编码问题，文件本身 UTF-8。
+- 不要声称未验证的事；每步 build/vet/test 实际跑并留证据。保存截图/日志路径写进 release notes/README 以便用户复核。
+
+## 7. 已完成的旧事（不要回退）
+
+- v2.5.1：修复 `ui/src/api/client.ts` 的 `Request` 请求头丢失（登录报 `request is invalid: Idempotency-Key: field required`），保留回归测试 `ui/e2e/core.spec.ts` "generated requests keep their contract headers"。
+- v2.6.0：原生窗口 + GUI 启动器修复（已发布，CI run #8 success）。但用户决定不再保留 GUI，因此窗口代码将在 v3 被删除；底层 `teldrive.exe` 启动器（密钥、端口、打开浏览器）经验保留。
+- 全部既有业务功能（登录保持、金库 AES-256-GCM+PBKDF2、备份加密/勾选/恢复确认、局域网申请制、WebDAV、端口不写死、WebDAV 挂载前置条件修复、五种语言、上传稳定性）必须继续存在并迁移到 SQLite 版。
+
+## 8. 超级全面大改：额外审计发现与优化清单（2026-12-30 代码审计）
+
+用户明确说"项目问题太多，要来一次超级整体的大型改"，以下为在去 PG/删 GUI 之外同时要解决的已知问题（按优先级；实现时逐条勾掉并补测试）。
+
+### P0 正确性/数据/安全（v3 必须一起解决）
+- **删除 GUI 后 `cmd/teldrive` 缺少 Desktop 桥**：`cmd/teldrive/launcher.go:111`、`main.go` 的 `app.New(..., app.Dependencies{Logger, Version, VaultKey})` 没有传 `Desktop: shellBridge{}`；此前只有 `teldrive-gui` 传了。删 GUI 后「保存到这台电脑」的文件夹选择、`/api/system/status` 的 `desktop` 标志会坏。v3 的 `teldrive.exe` 启动路径必须提供 `ChooseFolder` 原生文件夹选择（可用 `IFileOpenDialog` 或保留 `internal/desktop/folder_windows.go` 的 `ChooseFolder`），并让 `Desktop` 标志为 true。
+- **开机自启指向旧 exe**：`internal/sysintegration/sysintegration.go` 的 `AutostartCommand()` 是 `"<当前exe>" --autostart`；`Autostart()` 只检查 Run 键值是否存在，不校验命令是否指向现有 exe。从 v2.6.0 升级/删掉 `teldrive-gui.exe` 后，Run 键会指向不存在的 gui，自启静默失效。v3 必须：启动时检测 Run 键命令与当前 `teldrive.exe --autostart` 不一致就自动改写/提示；`teldrive.exe --autostart` 要真静默启动（不弹黑窗、不开浏览器，只起服务）。
+- **`teldrive.exe` 子系统形态需决策**：当前控制台子系统双击会弹黑窗；`-H=windowsgui` 则 CLI 子命令（run/check/version）需要 `AttachConsole(ATTACH_PARENT_PROCESS)` 才能输出。推荐单 exe 用 windowsgui + 对 `run/check/version` attach 父控制台 + 所有日志写固定数据目录的轮转日志；普通双击/自启完全无黑窗，浏览器自动打开。另需给用户一个退出服务的入口（网页设置里的「退出 Teldrive」按钮/桌面无托盘，或保留明确文档）。
+- **Windows 防火墙从未处理**：全仓库没有 `netsh advfirewall`/Firewall 规则代码；局域网访问开关只改监听地址，Windows 防火墙可能拦截入站导致手机连不上。开启局域网访问时应自动检测/添加当前用户的入站规则（仅专用/本地网络、TCP 18787，或提示并用一次 UAC 修复），并给出诊断。WebDAV 映射走 loopback 不受影响，但局域网 WebDAV/伴侣页面受影响。
+- **日志无轮转**：`internal/logging` 只写到传入 writer；旧 `postgres.log` 曾涨到 18MB。v3 在固定数据目录写带日期/大小轮转的日志（保留份数上限），错误必落盘；提供「导出诊断包」（版本、数据目录、端口、DB integrity、最近日志、WebDAV 前置条件/防火墙、任务状态），不要在界面上只给"失败"。
+- **机密落盘保护**：config.toml 里有明文 signing-key/data-key（金库未开启时）；数据目录迁到 LOCALAPPDATA 后应对目录/文件设置仅当前用户 ACL；本地记住登录凭据/金库口令用 Windows DPAPI（CurrentUser）加密而不是明文；日志/错误信息对 token、Authorization、API key、密码做脱敏。
+- **WebDAV 重定向器兼容性要全**：`internal/webdav` 仅 ~53KB（5 个文件），需确认实现完整支持 Windows WebClient 所需方法（OPTIONS/PROPFIND Depth/GET+Range/HEAD/PUT/MKCOL/DELETE/MOVE/COPY/**LOCK/UNLOCK**/PROPPATCH 或至少对 Explorer 写场景返回合理响应）、207 Multi-Status XML、路径编码/中文、大文件、并发写；挂载失败不要只报 "net use 失败"，要带原始输出和诊断。
+- **WebDAV 挂载提权隔离**：现有 `Elevate()` 用 `Start-Process powershell -Verb RunAs` 只做注册表修复（好），但 `Mount()` 由服务进程执行 `net use`；若用户以管理员身份运行 teldrive.exe，映射建立在提权令牌里，资源管理器（普通令牌）看不到盘符——文档提示不要管理员运行，或检测提权并在普通令牌/ explorer 上下文创建映射；同时把修复逻辑做成幂等、校验生效后再挂载、UAC 被拒时清晰提示。
+- **持久映射重连顺序**：`/persistent:yes` 的映射在登录时由 Explorer 尝试连接，早于 Teldrive 服务启动会失败/掉线；v3 启动后（服务就绪后）自动检查并重连之前记录的盘符，端口/API key 变更时先删除旧映射再用新值挂载。
+- **schema/版本护栏**：`PRAGMA user_version`（或 migrations 表）记录 schema 版本；遇到比程序更新的数据库拒绝打开并提示升级程序；迁移前本地备份 + 失败回滚到备份副本；旧数据迁移前先备份源不改写。
+- **备份上传不能依赖浏览器**：自动备份/上传由服务端任务队列调度（`internal/backup` + jobs），页面关闭、重启服务、重启电脑后计划仍生效；失败指数退避重试 + 状态/最后错误可见；报告上次成功时间；恢复前校验加密密码/内容完整性，恢复时继续拒绝覆盖进行中的上传（保留既有 `RestoreOverwrite` 保护）；本地 `backups/` 滚动保留（例如最近 N 份 + 升级前备份）。
+
+### P1 性能/可靠性
+- **上传管线审计**：`internal/uploads/service.go` 默认 `defaultPartSize = 512MB`，需确认上传/下载是否整块读进内存；若是，改流式/临时文件分块 + 内存上限。实现浏览器上传自动续传/重试/队列（关页面或重启后未完成会话可继续）、后台自动开始（选完文件即传）、进度/失败原因清晰；Telegram 分片并发、限流、退避、取消 context 传播、优雅关闭（等在途分片收尾）。
+- **下载/流式传输**：Range、背压、读缓冲上限、context 取消、Telegram 客户端连接复用/池化已有（download-client-pool），复核内存与超时；大文件/慢客户端不能拖垮服务。
+- **HTTP 服务器超时/限制**：`read/write-timeout = 1h` 对普通 API 过宽，按路由/流式上传下载拆分；加 panic recovery 中间件、请求体大小上限、请求 ID、健康检查；确保所有 goroutine 有 recover/退出路径，优雅关闭（HTTP → workers → DB checkpoint）。
+- **任务队列**：SQLite `jobs` 表设计要带 lease/visibility timeout、attempt/max-retry、退避、取消、超时、幂等键、定期任务；启动时回收上次崩溃遗留的 running 任务；任务列表 API/UI 保持；避免所有 worker 轮询空转（条件变量/单 timer）。
+- **SQLite 细节**：WAL checkpoint 策略（避免 WAL 无限增长）、`PRAGMA optimize`/定期 `integrity_check`、写事务串行化、批量插入、索引覆盖高频查询（文件列表、上传会话、任务、事件、分享 token、幂等键）；避免 N+1；大列表分页/游标；FTS5 搜索同步维护；备份不能只拷 `.db` 而漏 WAL（用 VACUUM INTO / 停写 checkpoint）。
+- **事件/通知**：网页轮询为主（LAN 5s、status 30s、tasks 定时）；v3 添加上传/备份/任务完成与待批准设备的统一通知（Web UI badge/toast + 可选系统通知），事件表保留清理策略；避免高频轮询。
+- **登录/会话**：refresh token 轮换与清理任务、设备/会话管理、退出所有会话；本地凭据文件与 SQLite 会话的一致性；端口固定/二次启动只开浏览器；LAN 设备令牌 SHA-256 保持。
+
+### P2 体验/产品
+- 网页成为唯一界面后要补回原原生窗口承担的信息：当前地址/局域网地址与二维码（Web 设置页已有地址展示则加 QR）、待批准设备提醒角标、服务状态；「退出 Teldrive」入口（如果进程后台无窗口）；数据目录路径显示 + 打开文件夹 + 切换/迁移数据目录 + 重置（强确认） + 导出/导入数据库文件；版本号/更新检查。
+- 错误提示统一：API 错误 envelope 保持一致；系统端点现在混有中文硬编码提示（`internal/app/system.go` 等），统一走前端 i18n 或服务端返回 code + 参数；所有失败给出可操作下一步。
+- 备份/恢复页面：显示定时计划、上次成功/下次执行、失败原因/重试按钮、内容勾选与密码强度说明、恢复前摘要与冲突选项。
+- WebDAV/局域网页面：一键修复并重检、状态解释（WebClient/注册表/防火墙/盘符）、复制地址/二维码、已批准设备撤销；不要只显示技术报错。
+- 上传体验：后台自动上传队列、断点续传、暂停/继续/取消/重试、失败列表、速度/剩余时间、选择文件夹递归上传、冲突策略（已有 ErrUnsupportedConflictPolicy 需补全）。
+- 前端性能：`file-manager.tsx` 37KB、`pdf-reader.tsx` 46KB、备份设置 28KB 等大文件拆分；虚拟滚动长列表；路由级懒加载已有；移除 `@ts-ignore` 2 处、减少 `any` 35 处；统一 Query 缓存/失效；检查无障碍与移动端布局；保持五种语言 key 完整（`ui/tools/_i18n_used.mjs` 校验）。
+- 搜索：FTS5 全文搜索 + 类型/日期/大小过滤、排序、增量索引；搜索大库性能测试。
+
+### P3 工程/测试/发布
+- **新增 CI（现在只有 release.yml）**：push/PR 跑 `go vet ./internal/... ./cmd/...`、`go test -count=1 -short ./...`、SQLite 集成测试、UI `tsc`/`vite build`/biome、bundle verify；Go module 缓存；离线/慢网络时 GOPROXY 策略；增加 SQLite 并发/断电恢复/迁移/备份往返/WebDAV 协议/上传续传测试；保留 `-race` 能在 Linux runner 跑的测试。
+- **旧 Postgres 集成测试改造**：现有 `scripts/test-postgres.sh` / Podman harness 在 v3 换成 SQLite 内存/临时文件 harness，不依赖容器；`internal/testutil` 适配。
+- **拆分超大文件**：`internal/jobs/upload_source.go` 39KB、`internal/api/handler_domains.go` 29KB、`internal/telegramstore/gotd.go` 29KB、`internal/app/backup.go` 25KB、`internal/authn/service.go` 25KB、`internal/backup/restore.go` 25KB、`internal/uploads/service.go` 23KB、`internal/app/app.go` 22KB、`internal/shares/service.go` 20KB、`internal/fileops/service.go` 20KB——按领域拆小文件/接口，降低维护成本。
+- **清理死代码/配置**：删除 `internal/legacymigrate`（Postgres 迁移专用，保留到数据迁移完再删）、`internal/desktop` 窗口/托盘代码、`cmd/teldrive-gui`、config 中 `[database]` PostgreSQL 参数/`sqlc` pg 配置/旧 docs；`internal/localtelegram` 仅测试用则标注；移除 go.mod 中 pgx/river/goose 等依赖，保留 rsc.io/qr 仅给设置页 QR 用；`go mod tidy`。
+- **文档/发布**：README、使用说明、release-notes 全面更新（单 exe、数据目录、SQLite、自动备份、WebDAV、迁移、无 GUI/无 PG）；`tools/verify_bundle.py` 不再强制 gui/pgsql，改为验证仅 teldrive.exe、无 pg 目录、无数据/密钥、大小阈值、版本号；Release 资产加 SHA256SUMS；可选代码签名/自更新留待用户决定；`使用说明` 中旧 GUI/PG 内容清除。
+- **构建配置**：Makefile/justfile/CI 与 `go.mod` 一致；`CGO_ENABLED=0`；`-trimpath -ldflags "-s -w -H=windowsgui -X main.version=... -X main.commit=... -X main.date=..."`；确认 `teldrive.exe version` 在 GUI 子系统下能被控制台捕获输出（用 `teldrive.exe version` 的既有 CI 步骤会失败——CI 里改为 `teldrive.exe version > version.txt` 或提供 `--console`/attach 逻辑）。
+- **发布前自测**：在 `repro/` 副本上真实跑：首次启动时间、数据目录在 LOCALAPPDATA、重启后保留、二次启动只开浏览器、备份自动上传到测试频道（或本地文件模拟）、恢复、WebDAV 挂载修复（从故障注册表状态起）、局域网手机申请批准、并发上传 8 路 + 浏览 + 搜索 + WebDAV + 任务、杀进程重启数据完整。
+
+## 9. 交付形态：保留绿色包 + 新增 Setup 安装包（用户 2026-12-30 明确要求）
+
+用户原话：不要再只做绿色免安装包；没签名导致每次打开 exe 都弹 SmartScreen，体验恶心。**保留绿色包（`teldrive-2-win64.zip`），同时必须出 Setup 安装包**。
+
+- **为什么 Setup 能改善**：绿色 zip 从网上下载后带 Mark of the Web，解压出的 exe 每次运行都可能被 SmartScreen 拦；安装器只运行一次（未签名仍可能提示一次），安装出来的 `teldrive.exe` 是本地新文件、没有 MotW，之后从开始菜单/桌面快捷方式启动一般不再每次提示。**实话实说：未签名的 setup.exe 首次仍会被 SmartScreen 拦一次；彻底消除需要 Authenticode 代码签名证书（OV/EV 或 Azure Trusted Signing，需要购买并有对应凭据）。** 发布页必须写清：推荐下载 Setup；绿色包用户可右键 zip→属性→解除锁定（Unblock）再解压，可减少提示；同时提供 `SHA256SUMS`。工作流预留签名步骤（secrets 存在才执行 signtool），没有证书时不要声称已签名。
+- **工具**：在 `release.yml` 的 windows-latest 上装 Inno Setup（`choco install innosetup -y`，ISCC 编译 `.iss`）或 NSIS/WiX；安装脚本放 `tools/installer/`（如 `teldrive.iss`），版本号/源目录/输出文件名参数化。产物：`dist/Teldrive-Setup-<version>.exe`，作为 release 资产上传。
+- **安装布局与数据**：
+  - 默认**按用户安装**（无需管理员）：`%LOCALAPPDATA%\Programs\Teldrive\`，只装 `teldrive.exe`（+许可证/卸载信息）；可提供“为所有用户安装”选项到 Program Files。
+  - 固定数据目录 `%LOCALAPPDATA%\Teldrive\` 与绿色包、安装版**共用**；安装/升级/卸载默认都不碰它；卸载时可单独勾选“同时删除数据（不可恢复）”，默认不勾。
+  - 稳定 AppId/GUID，新版安装器自动升级旧版并替换文件；绿色包和 Setup 两种发布物都用同一份新 `teldrive.exe`。
+- **快捷方式/自启**：开始菜单（必选）+ 桌面快捷方式（可选勾选）；可选“开机自动启动”写入 HKCU Run 指向 `"<安装目录>\teldrive.exe" --autostart`（与设置页开关联动一致）。安装时清理旧的指向 `teldrive-gui.exe` 的 Run 值。
+- **安装时处理运行中的程序**：换 exe 前必须优雅停止正在运行的 Teldrive（v3 用命名互斥量/本地 IPC/本地控制端点，见下节；不要靠 HTTP 端口探测或强杀），等待进程退出与数据库关闭后再替换文件；装完可选启动 Teldrive。绿色包覆盖时同样要保证已退出。
+- **迁移旧绿色包**：安装器/首次启动检测旧包（`Downloads\teldrive-2-win64*`、旧 `data\pgdata`）并提示/自动导入一次；安装器不删除旧包，只提示可手动清理。
+- **卸载**：删除程序文件、快捷方式、HKCU Run 值、本程序创建的 Windows 防火墙规则、WebDAV 持久映射与挂载凭据（token 已失效也应清映射）、证书/安装注册项；数据目录默认保留并告知位置。
+- **CI 验证**：release.yml 里用静默安装参数跑一遍安装→启动→停止→升级→卸载（在 windows runner 上），验证文件/快捷方式/Run 键、数据保留、卸载清理；release notes/README/使用说明写明两个下载的区别与 SmartScreen 说明；所有资产加 `SHA256SUMS`。工作流目前只有 release.yml，新任务优先在本地/CI 至少实际产出一次 Setup 并验证。
+
+## 10. 继续审计：又发现/补充的优化点（安装器之外）
+
+- **单实例与进程控制**：删 GUI 后不能再用窗口/托盘；用 Windows 命名互斥量 `Local\Teldrive...`（配合本地 IPC，如命名管道/本地回环控制端点+token 或 HTTP 探测+端口文件）保证第二个实例只打开浏览器；同时给安装器/卸载器/网页“退出 Teldrive”一个**优雅停止**入口（停止接收请求 → 完成任务/回滚租约 → SQLite checkpoint/关闭），不要 `taskkill` 硬杀。监听系统关机/注销事件做 checkpoint（无控制台窗口也要处理）。
+- **端口/启动竞态**：端口文件可能过期（旧版本 `data/port`、旧包残留）；启动绑定失败要重试/顺延并写对端口；浏览器应在服务 `/health/live` 就绪后才打开（异步等待，避免打开空白页/连接拒绝）；第二次启动只开浏览器。
+- **数据落盘与磁盘管理**：上传临时文件放固定数据目录的 `tmp/`（不放系统临时目录），启动/定期清理孤儿临时文件；监控磁盘空间（WAL/备份/上传临时/Telegram 缓存），空间不足时给出明确错误而不是写坏数据库；备份保留策略与磁盘占用提示；WAL 大小上限/定期 checkpoint/truncate。
+- **数据库静态加密/敏感数据**：SQLite 文件本体明文（含文件名等元数据）；系统层面用仅当前用户 ACL + 建议开启 BitLocker/DPAPI（记住的金库口令/本地登录凭据用 DPAPI Protect/Unprotect CurrentUser，不得明文）；cookies/token/API key 继续只存哈希或加密；评估是否需要 SQLCipher（cgo 会破坏 CGO_ENABLED=0，默认不做，文档说明威胁模型）。
+- **搜索与中文**：FTS5 的 unicode61 对中文分词差；用 `trigram` tokenizer（支持中文子串/模糊匹配）或额外 LIKE 兜底；索引随文件增删改同步、重建命令、大库搜索性能测试；FTS 与 SQLite 主表一致性校验。
+- **备份计划语义**：关机/睡眠/重启错过的计划怎么补跑（catch-up）；时区/夏令时；上次成功/下次执行/错误可见；Telegram 上传限流重试与退避、分片/大文件、备份去重/保留份数/频道清理；本地备份目录滚动保留；恢复前完整性校验（解密、SQLite integrity_check、schema 版本兼容）；升级时备份必须成功才迁移。
+- **多用户/局域网安全**：登录/申请接口限流与退避（防暴力猜设备码/API key）；LAN 设备会话与 owner 会话绑定、撤销即时生效；WebDAV 仅 loopback 时也建议随机端口/凭据保护；跨站/Origin/CSRF 已有测试保留；系统端点中文错误统一 i18n；不要在任何响应/日志里泄露密钥/token。
+- **WebDAV 服务端性能与正确性**：大目录 PROPFIND 流式生成 XML、分页/缓存；Range/条件请求（If-Match/If-None-Match/Last-Modified）；中文/空格/特殊字符路径编码；并发读写与 SQLite 写串行；Windows 资源管理器复制大量小文件的性能；错误映射；补标准客户端测试（curl、WebClient、rclone）。
+- **前端与体验**：单一网页界面承担全部信息：当前地址/局域网地址+二维码（设置页）、待批准设备角标、备份/任务进度、错误详情与日志位置；设置页显示/打开/切换数据目录、重置强确认、导出/导入数据库；上传队列/失败重试/断点续传/速度/剩余时间；去掉硬编码后端中文，统一五语言 i18n；超大文件拆分和虚拟列表；移动端局域网申请页面体验；`@ts-ignore`/`any` 清理。
+- **日志/诊断/隐私**：轮转 + 级别配置 + 所有错误落盘（不得静默吞错）；诊断包一键导出（脱敏后）包含版本、数据目录、端口/防火墙、DB integrity/user_version、WebDAV 前置条件、任务与最近日志；对路径/用户名/Token 脱敏。
+- **依赖/代码清理**：随 PostgreSQL 移除 pgx/goose/river 等依赖（`go mod tidy` 后核对 go.sum）；删除 `internal/legacymigrate`（迁移完成且数据已导入后）、`cmd/teldrive-gui`、`desktop` 窗口/托盘/应用窗口代码、旧 `browser-profile`残留清理；`internal/localtelegram` 仅测试用途要注明；保留 `rsc.io/qr` 仅用于网页二维码（若改前端 QR 可移除）。
+- **Windows 细节测试**：路径含空格/括号（现有 `teldrive-2-win64 (4)`）、中文用户名、长路径（上传临时/备份）；非 ASCII 配置文件；DPI/无控制台；离线/无网络启动；代理网络下 Telegram 登录与上传；Windows Defender/SmartScreen 对新 exe 的影响（减少陌生行为、提供 SHA256 与签名钩子）。
+- **CI 与发布**：日常 push/PR CI（当前只有 release.yml）；release 产物 = `teldrive-2-win64.zip`（绿色包）+ `Teldrive-Setup-<version>.exe` + `SHA256SUMS`；CI 在 tag 前跑全量测试；release notes 说明两种包、迁移旧版、SmartScreen/签名现状；README/使用说明/verify_bundle 更新。
+
+## 11. 用户体验与交互设计提案（v3 必须落地，不只是修 bug）
+
+用户 2026-12-30 指出：之前只列了"修什么问题/优化什么"，没提**用户需要的交互体验**。网页现在是唯一界面（没有原生窗口/托盘），所有状态、提醒、设置入口都必须在网页里优雅完成。以下是交互提案与验收感受。
+
+### 11.1 首次打开与登录（Onboarding）
+- 双击/开始菜单启动后浏览器直接进入应用（等服务就绪再打开，不出现空白页/连接拒绝/报错弹窗；无黑窗、无"初始化数据库"过程）。
+- 未登录时是友好的欢迎页：一句话说明"文件存在你的 Telegram，本地只有一个数据文件，无需安装数据库"；主按钮「用 Telegram 登录」；手机号/QR 码并重，QR 更显眼（手机扫一下最省事）；「API 密钥登录」收进"高级"折叠，避免普通用户误点后报"没有密钥"。
+- 登录过程：发送验证码按钮带加载/倒计时/防重复点击；验证码粘贴自动填；2FA 密码步骤有说明；所有错误翻译成可理解的话（"验证码错误/已过期，重新发送"），保留"详情"展开给技术用户；默认勾选「保持登录」并说明"这是你自己的电脑，下次打开不用再登录"。
+- 首次欢迎页/完成页显示数据保存位置（`%LOCALAPPDATA%\Teldrive`）与"打开数据文件夹"，让用户安心；旧版本数据发现时显示"发现旧版数据（日期、文件数），是否导入？"向导，带进度、成功摘要、跳过选项，不静默迁移。
+- 登录成功直接进入「文件」，默认一切可用（自动建频道/默认设置），不强迫用户先逛设置。
+
+### 11.2 信息架构与导航
+- 侧边栏保留：文件 / 搜索 / 共享 / 任务 / 回收站 / 设置；顶栏：存储用量、上传队列入口、通知中心（待批准设备、备份结果、上传/任务失败、版本更新）、当前服务状态（运行中 · 本机地址）。
+- 设置从当前十几个平级页面按"任务"分组，减少认知负担（全部保留只是重新分组）：**常规**（外观/语言/开机自启/数据目录/退出程序）、**网络与设备**（局域网访问与待批准设备/WebDAV 挂载/端口地址）、**备份与恢复**、**上传与下载**（并发/保存到这台电脑/冲突策略）、**账号与安全**（会话/API 密钥/用户与角色/金库）、**Telegram**（频道/机器人）。高级配置收进折叠区。
+- 所有页面统一：加载用骨架屏而非空白/转圈；空状态有图标+一句解释+主操作按钮（"还没有文件 → 上传文件"）；出错有原因+重试按钮；破坏性操作二次确认并写清后果（"删除后可在回收站找回"）。
+- 移动端/局域网申请页优先适配：待批准页有进度感（动画/轮询自动刷新）、被拒绝/被撤销的明确说明、重新申请按钮；批准后进入只读/正常使用视图并显示"正在通过 <电脑名> 访问"。
+
+### 11.3 文件管理交互
+- 拖拽文件到窗口任意位置即出现"松开上传到当前文件夹"遮罩；支持选文件/选文件夹递归上传；选完自动开始上传，不用再点一次确认。
+- 上传队列（可收起，不阻塞浏览）：每个文件进度、速度、剩余时间、暂停/继续/取消/重试，全部暂停/重试/清除已完成；关闭页面或重启程序后未完成任务自动续传；断网显示"网络断开，恢复后自动继续"；失败项写明原因（网络/Telegram 限流/空间不足/冲突）并可一键重试；完成/失败有 toast + 通知中心记录。
+- 冲突策略做成一目了然的对话框：保留两份（自动改名）/替换/跳过/全部应用；重名不偷偷覆盖（补齐现有未实现的 `ErrUnsupportedConflictPolicy`）。
+- 文件区：列表/网格切换、排序、面包屑与前进后退、右键菜单 + 多选批量条（下载/移动/复制/删除/分享）；F2 重命名、Delete 删除、Ctrl+F 搜索、Ctrl+A 全选、Esc 关闭/取消；操作成功有轻提示，失败保留选择并说明；乐观更新但失败回滚。
+- 搜索：顶部搜索框带实时结果/防抖，支持类型/日期/大小/范围过滤与排序，中文子串搜索可用（FTS5 trigram），结果高亮，无结果给建议；记住最近搜索。
+- 分享：分享面板显示链接、复制按钮、有效期/权限一目了然；创建成功直接展示可复制的链接；可管理已创建分享（查看/撤销/过期时间）；对方打开 share 页是简洁的只读下载视图，不暴露后台界面。
+- 回收站：可恢复/永久删除，显示占用；批量操作。
+
+### 11.4 WebDAV 挂载体验（重点）
+- 用"把网盘挂成资源管理器里的一个盘"这种用户语言，而不是 WebClient/重定向器术语；页面一张卡片：当前状态（未挂载/已挂载到 Z: 盘/需要修复）、主按钮「一键挂载」、次按钮「断开挂载」「打开盘符」。
+- 点击后自动完成前置检查/UAC 修复/挂载，全程显示步骤进度（"检查 Windows 设置 → 修复（需要一次管理员确认）→ 挂载到 Z: → 完成"）；UAC 弹窗前先用一句话解释为什么需要管理员；拒绝/取消后给可操作提示，不反复弹；挂载成功显示盘符和资源管理器路径，并自动在启动后重连、掉线一键重挂。
+- 失败时显示人话 + "查看诊断"展开原始 `net use`/服务/注册表状态 + "复制诊断信息"；页面上提供"重新检查前置条件"按钮；不要把技术报错直接抛在角落。
+- 明确提示"不要用管理员身份运行 Teldrive，否则资源管理器看不到映射盘"（或在程序内处理提升令牌问题）。
+
+### 11.5 局域网伴侣访问体验
+- 设置→局域网页面：总开关 + 简洁说明（"同一 Wi-Fi 下的手机/平板可以申请访问，你批准后它才能看到文件"）；开启后显示大二维码 + 可复制地址；开关变化立即生效或显示"正在重启服务…"进度，不要求用户手动重启还看不懂。
+- 待批准设备在页面顶部红色/黄色角标 + 全局通知中心 + 浏览器通知（可选），列表直接显示设备名/IP/时间 + 「批准/拒绝」按钮；批准/拒绝即时生效并 toast；已批准设备可随时撤销。无人待批准时显示步骤引导（1 手机扫码 2 电脑批准 3 开始使用）。
+- 手机端页面极简：申请中动画/文案（"等待电脑端批准…"）、被拒绝/撤销原因、自动检测状态变化；不暴露登录/设置入口。
+- 开启局域网时如防火墙未放行，直接提示并可一键修复（结合 P0 防火墙）。
+
+### 11.6 备份与恢复体验
+- 页面文案用"自动备份到 Telegram 频道"；开关 + 简单的频率选择（每 6 小时/每天/每周/自定义，隐藏 cron 语法）；勾选备份内容时每项配解释（如"加密密钥：不备份则换机恢复后文件无法解密"）；密码可空但显示强度与"忘记密码无法恢复"警告。
+- 状态卡片：上次备份时间/大小/成功与否、下次执行时间、进行中进度条、"立即备份"按钮、失败原因+重试；快照列表支持查看内容摘要（日期、用户数、文件数、是否加密）、下载/恢复。
+- 恢复向导：选择快照 → 输入密码（如有）→ 预览将恢复的内容与数量 → 选择覆盖/合并并用一句话说明差别 → 输入确认 → 进度 → 结果摘要（恢复前自动本地备份一份）；任何失败都不破坏现有数据。
+- 本地备份区：显示数据文件位置、本地滚动备份列表、一键导出数据库文件、"打开备份文件夹"。
+
+### 11.7 设置、数据与退出（因为不再有窗口/托盘）
+- 顶栏/菜单里明确「退出 Teldrive」：点击后提示"服务将停止，正在进行的上传会保存断点"，优雅停止并显示已退出页面（或关闭提示）；再次双击/点快捷方式重启。
+- 设置→常规增加「数据与存储」：数据目录路径 + 打开文件夹 + 更改位置（迁移向导：复制→校验→切换→保留旧备份）、导出/导入数据库、重置（强确认 + 自动先备份 + 输入确认文字）、清理缓存/旧备份、磁盘占用。
+- 常规里显示版本、端口、开机自启开关（并显示实际状态：已启用/命令失效可一键修复）；「复制诊断信息/导出诊断包」按钮。
+- 外观/语言切换即时生效并记忆；五语言翻译自然、无硬编码中文；时间显示本地化（今天/昨天/具体时间）、文件大小人性化；键盘可操作、焦点可见、对比度达标、尊重减少动效。
+
+### 11.8 错误与反馈原则
+- 所有用户可见错误：人话原因 + 下一步行动 + （可选）"详情/日志"展开 + 复制诊断信息；禁止只显示"失败"或裸异常。
+- 统一的 Toast（成功轻提示、失败带操作）、通知中心保留历史（备份、上传失败、待批准设备、版本）；加载骨架屏、按钮 pending 态、表单内联校验、危险操作红色且需确认。
+- 一致性：同一功能不在多处显示矛盾状态；设置改动后立即反映到顶栏/状态卡片；重启/重连后状态自愈。
+- 可用性验收：请用户按"首次打开→登录→上传→搜索→分享→WebDAV 挂载→手机申请批准→备份→恢复→重启→升级安装"完整走一遍，记录卡点；每个关键流程配 Playwright E2E（真实服务 + 模拟 Telegram 后端/文件系统模拟器）。
+
+
+## 12. 实施进度日志（2026-12-30，上下文压缩时先读这里）
+
+### 已完成（代码可编译：go build ./cmd/... ./internal/... 通过）
+- **SQLite schema/迁移**：`db/sqlite/migrations/0001_schema.sql`（全部表+索引，含新增 `jobs`/`job_queues`/`periodic_jobs`）与 `0002_triggers.sql`（把 PG 的 user_events 触发器改写为 SQLite 触发器；`td_now()`/`td_uuid()` 为 Go 注册函数）。包 `db/sqlite` 用 embed 暴露 Files。
+- **SQLite 查询**：`db/sqlite/queries/*.sql`（sqlite 方言，176 个查询中的大部分；用 `td_now()`、`td_similarity`、`td_regexp`、`sqlc.slice`、CASE 聚合代替 FILTER、递归 CTE）。不可被 sqlc 解析的查询（递归 CTE+UPDATE、LEFT JOIN 递归、ListFilesAdvanced 动态分类）在 `internal/db/sqlcgen/manual.go`（手写伴随文件，named 参数）、advisory locks 在 `locks_manual.go`、枚举别名在 `enums_alias.go`。**重新生成**：`C:\Users\ptfm\go\bin\sqlc.exe generate`（sqlc.yaml：engine sqlite，pgtype overrides）后需删除生成文件里的 `"github.com/jackc/pgtype"` 伪 import（可跑 `scripts/clean_imports.py`，但它会误删 api/support.go 的 pgtype import，注意补回）。
+- **驱动/连接池**：`internal/database/database.go` 重写：包 `modernc.org/sqlite`（纯 Go v1.64.0）+ 包装 driver 把 time.Time 参数格式化为定宽 UTC `2006-01-02 15:04:05.000000000+00:00`（pgtype.Timestamptz 可读、可按文本排序）；注册 `td_now/td_now_plus/td_uuid/td_similarity/td_regexp/td_b64decode`；`Pool`=单写(sql.DB MaxOpenConns=1, `_txlock=immediate`, WAL)+读池(query_only)；`Pool`/`Tx`/`Conn` 同时实现 sqlc DBTX 与 pgx 风格方法（Exec/Query/QueryRow/Commit(ctx)/Rollback(ctx)/BeginTx(ctx,TxOptions)）；`IsUniqueViolation`、`Backup`(VACUUM INTO)、`Checkpoint`、`IntegrityCheck`、`Migrate`（schema_migrations 表、升级前备份 backups/pre-migrate-vN-*.db、事务化、ErrSchemaTooNew 拒绝新库）。`tddb.ErrNoRows = sql.ErrNoRows`。
+- **全部包的 pgx→tddb 迁移**：*pgxpool.Pool→*tddb.Pool、pgx.Tx→*tddb.Tx、WithTx(tx)→sqlcgen.New(tx)。涉及 authn/bots/catalog/channels/shares/uploads/fileops/transfer/webdav/backup/events/api/app/jobs/telegramstore/botgateway 等；`internal/legacymigrate`、`internal/testutil/postgres`、`internal/tools/patchsqlc` 已删除。
+- **类型适配模式**：sqlc sqlite 对聚合/参数常生成 `interface{}`（可直接接收 pgtype/bool 等实参）；需要整型结果处用 `dbtypes.Int64/Int32/Float64/String/Bool`（`internal/dbtypes/scan.go`）；int32 字段（PartNo 等）在调用处转 int64/int32；`dbtypes/enums.go` 是从旧 models 抽出的枚举；sqlcgen 里 `enums_alias.go` 提供同名别名常量。
+- **批量操作去 jsonb_to_recordset**：bots.InsertPending→逐条 InsertPendingBot（ErrNoRows=冲突跳过）；channels.Sync→UpsertDiscoveredChannel；catalog.bulkMove→逐条 MoveFileWithName；catalog.UpdatePartSizesMany→逐条 UpdateFilePartSizes；fileops.copy→逐条 InsertCopiedFile/InsertCopiedFilePart；jobs.cleanup→逐条 DeleteUploadPartForCleanup；shares Update 的 permission 用 `NULLIF(?, '')` 表示未提供；ListFilesAdvanced 手写版Categories 为空=不过滤。
+- **事件**：`internal/events/listener.go` 重写为 500ms 轮询 user_event_stream_state（新增查询 ListEventStreamStates）→ hub.Notify；service.go 适配新参数（EventTypesEmpty/EventLimit int64/CursorExists int64）。
+- **备份恢复**：`internal/backup/restore.go` SQL 改为 SQLite（? 占位、td_now、plain enum、CAST(id AS TEXT)、逐行 execBatches、去掉 QualifiedName/enum cast）。
+- **任务队列（替换 River）**：新 `internal/jobs/queue.go` + 重写 runtime.go/api.go/management.go：`jobs` 表（state: available/retryable/running/completed/discarded/cancelled；args/errors/tags/metadata/output/progress/lease/periodic_id），`job_queues`(暂停)，`periodic_jobs`(cron/@every + next_run_at)；Runtime.Start 恢复中断任务、seed 默认定期任务、每队列 worker goroutine（maintenance×2、uploads×2、default×1）、500ms 调度器；执行用 `Task[T]`/`WorkerDefaults[T]`/`InsertOpts`/`recordOutput`/`jobExecution`（InsertMany、JobUpdate 写 output+progress）代替 river 类型；重试指数退避、discard、取消(running 任务 cancel_requested+ctx cancel)、panic recover、Stop 时把 running 归还 available；cron 五字段解析器+时区+time/tzdata；构造器保持旧签名（encryptor 参数改为 any，忽略）。
+- **app.go**：New 里 datadir.Set(cfg.DataDir)→SQLite Open→Migrate(backups 目录)→其余服务照旧；去掉 legacy PG migrate / ConfigureSchema；jobs 构造 schema 传 "main"；vault 不再存/读 database URL；desktopStore 与 vault store 用 datadir.Dir()。
+- **固定数据目录**：新 `internal/datadir`（override>env TELDRIVE_DATA_DIR>%LOCALAPPDATA%\Teldrive（非 Windows ~/.teldrive））；config.Config 新增 `DataDir`（koanf `data-dir`，Default() 自动填默认）；database.Config 改为 Path/MaxReaders/BusyTimeout（koanf 标签）；backup.dataDir()/webdav.DataDir() 优先 datadir.Explicit()。
+- **打包/启动**：删除 `cmd/teldrive-gui`；`internal/desktop` 只留 ChooseFolder(文件夹选择)、CopyToClipboard(新 clipboard_windows.go/other)、settings(gui.json)、winapi_windows.go；删除窗口/托盘/图标/qr/text；`internal/bundled` 重写为 v3（Layout{Root,DataDir,ConfigPath}、DefaultConfigTemplate、EnsureConfig 从 exe 目录/cwd 的旧 config.toml 复制一次、EnsureKeys、Launcher{SetHTTPAddress/RunningAddress/SelectAddress/ServerURL/OpenBrowserWhenReady}、OpenBrowser；port.go 保留）；`internal/logging/rotate.go` 新增 RotatingFile(10MB×5)；`cmd/teldrive/launcher.go` 重写：任位置运行→datadir→建 logs/backups/tmp→EnsureConfig→EnsureKeys→load config→datadir.Set→UnlockVault→轮转日志→RunningAddress（二次启动只开浏览器 / --autostart 静默）→SelectAddress→app.New(Desktop: shellBridge{})→OpenBrowserWhenReady→Run；`--autostart` 仍 minimizeConsoleWindow。main.go 默认命令不再要求“在 bundle 内”；run/check 前 ensureDataDirForCLI 并传 shellBridge；`pauseWhenDoubleClicked` 改为读 1 字节。
+- **测试**：新 `internal/database/database_test.go`（迁移幂等/快照独立可开/拒新 schema/触发器事件/唯一冲突/td_similarity+td_regexp）已通过（`go test ./internal/database` ok）。
+
+### 还没做 / 下一步（按顺序）
+1. **清理旧测试**：大量 `*_test.go` 仍引用 pgx/river/已删符号（`go vet ./...`/`go test ./...` 会挂）：删除/改写 PG 集成测试(testutil/postgres、*_integration_test.go 里 build tag 的也引用旧 API)，保留并修复单元测试（jobs runtime_test、bundled_test、port_test、events listener_test、secureblob 等）。目标 `go test -count=1 -short ./...` 全绿 + 新 SQLite 集成/并发测试。
+2. **真机冒烟**：`go build -o repro\teldrive.exe ./cmd/teldrive`；设 `TELDRIVE_DATA_DIR` 到临时目录 + 旧 config.toml 副本启动，检查 /health/live、页面、登录（mock/真实）、数据库文件创建在数据目录、重启保留；查 `cfg` 对旧 config 的 [database] 未知键兼容性（如报错需在 loader 忽略或迁移时剥离）。
+3. **备份自动上传**：确认 backup.Service 目前只生成 index 快照并上传 Telegram（旧行为）——按用户要求“开了数据库备份就自动上传”→ 确保调度走 SyncBackupPeriodicJob（已有）且实际是 SQLite 整库快照（可用 Pool.Backup + 备份加密/勾选逻辑）上传；保存设置后重启仍生效；本地滚动备份；恢复向导/接口适配；验证。
+4. **WebDAV 挂载加固**（尚未动）：见 §0.6/§8：检查→修复（UAC 幂等）→验证→挂载、非管理员上下文、持久化重连、端口变化重建、诊断；WebDAV 服务端大文件/中文/LOCK 测试。
+5. **旧 PG 数据导入器**（未写）：在启动时（数据目录无 teldrive.db 且发现 exe 同目录/旧包 data/pgdata 或 %LOCALAPPDATA% 标记）只读连接 PG（pgx 仍在 go.mod 里，可继续用 pgx/v5 连接旧库）导出→写入 SQLite→行数校验；原目录不动。注意用户机器 `C:\Users\ptfm\Downloads\teldrive-2-win64 (4)\teldrive-2-win64\data\pgdata`（v2.6.0 今天是新空库）与 (3)（10-17 有 65MB 旧数据）——默认必须导入最新/自动发现，代码暂按“最新有数据”挑选。go.mod tidy 已把 pgx 等删除的话导入器要重新引入 pgx（仅此包使用）。
+6. **防火墙/开机自启迁移/诊断/退出入口/DPAPI/单实例**等 §8/§10 项。
+7. **前端 UX**（§11）：onboarding、通知中心、设置分组、数据目录/退出、上传队列续传、i18n；尚未动 UI。
+8. **打包/CI**：tools/make_bundle.py、verify_bundle.py、release.yml 仍按 v2（要 gui exe、pgsql、旧 README）——需重写为：只打 teldrive.exe（无 pgsql、无 config.toml 也可——v3 首启自动生成）、Inno Setup `tools/installer/teldrive.iss` 产出 `Teldrive-Setup-<ver>.exe`、SHA256SUMS、release notes 写明两个包和 SmartScreen；日常 CI 工作流；发布 v3.0.0（tag 触发）。当前 go.mod 里 river/pgx 等依赖经 tidy 可能已被移除（仅 secureblob/cipher.go 还留 Encrypt/Decrypt 方法但无 river import）；`go mod tidy` 后 go.sum 正常。
+9. 其它：`internal/app/app.go` 里 `database.Migrate` 之后可考虑 quick integrity check；`config.Database` 旧 config 的 [database] 旧键兼容性待实测。

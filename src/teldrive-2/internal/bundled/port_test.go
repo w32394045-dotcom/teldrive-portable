@@ -162,7 +162,8 @@ func TestRunningAddressDiscardsAStalePort(t *testing.T) {
 		t.Fatalf("write the port file: %v", err)
 	}
 	launcher := New(layout, &strings.Builder{}, nil)
-	launcher.SetHTTPAddress("127.0.0.1:18787")
+	// Not 18787: a real Teldrive may be listening there on a developer machine.
+	launcher.SetHTTPAddress("127.0.0.1:1")
 
 	if url := launcher.RunningAddress(context.Background()); url != "" {
 		t.Fatalf("RunningAddress = %q, want nothing: the recorded port answers nothing", url)

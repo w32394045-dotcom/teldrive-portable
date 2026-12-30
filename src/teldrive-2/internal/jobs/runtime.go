@@ -5,22 +5,17 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"log/slog"
 	"net/http"
 	"strings"
 	"sync"
 	"time"
 
-	"github.com/divyam234/riverpro"
-	"github.com/divyam234/riverpro/driver/riverpropgxv5"
-	"github.com/divyam234/riverpro/riverencrypt"
 	"github.com/google/uuid"
-	"github.com/jackc/pgx/v5"
-	"github.com/jackc/pgx/v5/pgxpool"
-	"github.com/riverqueue/river"
-	"github.com/riverqueue/river/rivertype"
 
 	"github.com/tgdrive/teldrive/v2/internal/bots"
 	"github.com/tgdrive/teldrive/v2/internal/catalog"
+	tddb "github.com/tgdrive/teldrive/v2/internal/database"
 	"github.com/tgdrive/teldrive/v2/internal/telegramstore"
 	"github.com/tgdrive/teldrive/v2/internal/transfer"
 	"github.com/tgdrive/teldrive/v2/internal/uploads"
@@ -45,29 +40,42 @@ const (
 
 var ErrRuntimeNotConfigured = errors.New("job runtime is not configured")
 
+// Runtime is the durable job runner. It replaces River/RiverPro: jobs live in
+// the `jobs` table of the SQLite database, workers are plain goroutines per
+// queue, and periodic schedules live in `periodic_jobs`.
 type Runtime struct {
-	client               *riverpro.Client[pgx.Tx]
-	pool                 *pgxpool.Pool
-	schema               string
+	pool   *tddb.Pool
+	logger *slog.Logger
+	schema string
+
 	purgeEnabled         bool
 	orphanCleanupEnabled bool
 	botProvisionEnabled  bool
 	uploadEnabled        bool
 	backupEnabled        bool
-	mu                   sync.Mutex
-	started              bool
-	cancel               context.CancelFunc
+
+	handlers map[string]*handler
+	wake     chan struct{}
+	wg       sync.WaitGroup
+
+	mu      sync.Mutex
+	started bool
+	cancel  context.CancelFunc
+	done    chan struct{}
+
+	runningMu sync.Mutex
+	running   map[int64]context.CancelFunc
 }
 
-func NewRuntime(pool *pgxpool.Pool, storage telegramstore.Storage, purgeServices ...PurgeService) (*Runtime, error) {
-	return NewRuntimeWithSchema(pool, storage, "teldrive", purgeServices...)
+func NewRuntime(pool *tddb.Pool, storage telegramstore.Storage, purgeServices ...PurgeService) (*Runtime, error) {
+	return NewRuntimeWithSchema(pool, storage, "main", purgeServices...)
 }
 
-func NewRuntimeWithSchema(pool *pgxpool.Pool, storage telegramstore.Storage, schema string, purgeServices ...PurgeService) (*Runtime, error) {
+func NewRuntimeWithSchema(pool *tddb.Pool, storage telegramstore.Storage, schema string, purgeServices ...PurgeService) (*Runtime, error) {
 	return newRuntimeWithSchema(pool, storage, schema, nil, nil, 7*24*time.Hour, nil, nil, purgeServices)
 }
 
-func NewRuntimeWithSchemaAndBotProvision(pool *pgxpool.Pool, storage telegramstore.Storage, schema string, botService *bots.Service, encryptor riverencrypt.Encryptor, uploadSessionTTL time.Duration, purgeServices ...PurgeService) (*Runtime, error) {
+func NewRuntimeWithSchemaAndBotProvision(pool *tddb.Pool, storage telegramstore.Storage, schema string, botService *bots.Service, encryptor any, uploadSessionTTL time.Duration, purgeServices ...PurgeService) (*Runtime, error) {
 	return newRuntimeWithSchema(pool, storage, schema, botService, encryptor, uploadSessionTTL, nil, nil, purgeServices)
 }
 
@@ -80,39 +88,39 @@ type UploaderServices struct {
 	LocalImportRoots []string
 }
 
-func NewRuntimeWithServices(pool *pgxpool.Pool, storage telegramstore.Storage, schema string, botService *bots.Service, encryptor riverencrypt.Encryptor, uploadSessionTTL time.Duration, uploader UploaderServices, purgeServices ...PurgeService) (*Runtime, error) {
+func NewRuntimeWithServices(pool *tddb.Pool, storage telegramstore.Storage, schema string, botService *bots.Service, encryptor any, uploadSessionTTL time.Duration, uploader UploaderServices, purgeServices ...PurgeService) (*Runtime, error) {
 	return newRuntimeWithSchema(pool, storage, schema, botService, encryptor, uploadSessionTTL, &uploader, nil, purgeServices)
 }
 
 // NewRuntimeWithBackup is NewRuntimeWithServices plus the drive-index snapshot
-// worker. The runner is a parameter because River registers workers when the
-// client is built, so it has to be known up front rather than attached later.
-func NewRuntimeWithBackup(pool *pgxpool.Pool, storage telegramstore.Storage, schema string, botService *bots.Service, encryptor riverencrypt.Encryptor, uploadSessionTTL time.Duration, uploader UploaderServices, backupRunner BackupRunner, purgeServices ...PurgeService) (*Runtime, error) {
+// worker.
+func NewRuntimeWithBackup(pool *tddb.Pool, storage telegramstore.Storage, schema string, botService *bots.Service, encryptor any, uploadSessionTTL time.Duration, uploader UploaderServices, backupRunner BackupRunner, purgeServices ...PurgeService) (*Runtime, error) {
 	return newRuntimeWithSchema(pool, storage, schema, botService, encryptor, uploadSessionTTL, &uploader, backupRunner, purgeServices)
 }
 
-func newRuntimeWithSchema(pool *pgxpool.Pool, storage telegramstore.Storage, schema string, botService *bots.Service, encryptor riverencrypt.Encryptor, uploadSessionTTL time.Duration, uploader *UploaderServices, backupRunner BackupRunner, purgeServices []PurgeService) (*Runtime, error) {
+func newRuntimeWithSchema(pool *tddb.Pool, storage telegramstore.Storage, schema string, botService *bots.Service, encryptor any, uploadSessionTTL time.Duration, uploader *UploaderServices, backupRunner BackupRunner, purgeServices []PurgeService) (*Runtime, error) {
 	if pool == nil || storage == nil {
 		return nil, ErrRuntimeNotConfigured
 	}
-	workers := river.NewWorkers()
-	if err := river.AddWorkerSafely(workers, NewUploadCleanupWorker(pool, storage)); err != nil {
-		return nil, fmt.Errorf("register upload cleanup worker: %w", err)
+	r := &Runtime{
+		pool:     pool,
+		logger:   slog.Default(),
+		schema:   schema,
+		handlers: map[string]*handler{},
+		wake:     make(chan struct{}, 1),
+		running:  map[int64]context.CancelFunc{},
 	}
-	if err := river.AddWorkerSafely(workers, NewEventCleanupWorker(pool)); err != nil {
-		return nil, fmt.Errorf("register event cleanup worker: %w", err)
-	}
+	addHandler(r, UploadCleanupSweepKind, NewUploadCleanupWorker(pool, storage))
+	addHandler(r, EventCleanupKind, NewEventCleanupWorker(pool))
+
 	var purgeService PurgeService
 	if len(purgeServices) > 0 {
 		purgeService = purgeServices[0]
 	}
 	if purgeService != nil {
-		if err := river.AddWorkerSafely(workers, NewPendingFilePurgeWorker(pool, purgeService)); err != nil {
-			return nil, fmt.Errorf("register purge worker: %w", err)
-		}
-		if err := river.AddWorkerSafely(workers, NewTrashCleanupWorker(pool, purgeService)); err != nil {
-			return nil, fmt.Errorf("register trash cleanup worker: %w", err)
-		}
+		addHandler(r, PurgeSweepKind, NewPendingFilePurgeWorker(pool, purgeService))
+		addHandler(r, TrashCleanupSweepKind, NewTrashCleanupWorker(pool, purgeService))
+		r.purgeEnabled = true
 	}
 	lister, orphanCleanupEnabled := storage.(telegramstore.DocumentMessageLister)
 	if orphanCleanupEnabled {
@@ -120,69 +128,34 @@ func newRuntimeWithSchema(pool *pgxpool.Pool, storage telegramstore.Storage, sch
 		if uploadSessionTTL > 0 {
 			minimumAge = uploadSessionTTL
 		}
-		if err := river.AddWorkerSafely(workers, NewOrphanedTelegramPartsCleanupWorker(pool, storage, lister, minimumAge)); err != nil {
-			return nil, fmt.Errorf("register orphan cleanup worker: %w", err)
-		}
+		addHandler(r, OrphanCleanupKind, NewOrphanedTelegramPartsCleanupWorker(pool, storage, lister, minimumAge))
+		r.orphanCleanupEnabled = true
 	}
 	inviter, hasInviter := storage.(telegramstore.BotInviter)
-	botProvisionEnabled := hasInviter && botService != nil && encryptor != nil
-	if botProvisionEnabled {
-		if err := river.AddWorkerSafely(workers, NewBotProvisionWorker(pool, botService, inviter)); err != nil {
-			return nil, fmt.Errorf("register bot provisioning worker: %w", err)
-		}
+	if hasInviter && botService != nil {
+		addHandler(r, BotProvisionKind, NewBotProvisionWorker(pool, botService, inviter))
+		r.botProvisionEnabled = true
 	}
-	uploadEnabled := uploader != nil && uploader.Catalog != nil && uploader.Uploads != nil && uploader.Pipeline != nil
-	if uploadEnabled {
+	if uploader != nil && uploader.Catalog != nil && uploader.Uploads != nil && uploader.Pipeline != nil {
 		if uploader.HTTPClient == nil {
 			uploader.HTTPClient = NewUploadHTTPClient()
 		}
-		if err := river.AddWorkerSafely(workers, NewUploadBatchWorker(uploader.HTTPClient, uploader.Catalog, uploader.LocalImportRoots)); err != nil {
-			return nil, fmt.Errorf("register upload batch worker: %w", err)
-		}
-		if err := river.AddWorkerSafely(workers, NewUploadSourceWorker(pool, uploader.Catalog, uploader.Uploads, uploader.Pipeline, uploader.HTTPClient, uploader.ActiveKeyVersion)); err != nil {
-			return nil, fmt.Errorf("register upload source worker: %w", err)
-		}
+		addHandler(r, UploadBatchKind, NewUploadBatchWorker(uploader.HTTPClient, uploader.Catalog, uploader.LocalImportRoots))
+		addHandler(r, UploadSourceKind, NewUploadSourceWorker(pool, uploader.Catalog, uploader.Uploads, uploader.Pipeline, uploader.HTTPClient, uploader.ActiveKeyVersion))
+		r.uploadEnabled = true
 	}
-	backupEnabled := backupRunner != nil
-	if backupEnabled {
-		if err := river.AddWorkerSafely(workers, NewBackupWorker(backupRunner)); err != nil {
-			return nil, fmt.Errorf("register backup worker: %w", err)
-		}
+	if backupRunner != nil {
+		addHandler(r, BackupKind, NewBackupWorker(backupRunner))
+		r.backupEnabled = true
 	}
-	riverConfig := river.Config{
-		Schema:  schema,
-		Workers: workers,
-		Queues: map[string]river.QueueConfig{
-			CleanupQueue: {MaxWorkers: maintenanceWorkers},
-			UploadQueue:  {MaxWorkers: 2},
-		},
-		SoftStopTimeout: 30 * time.Second,
-	}
-	if botProvisionEnabled {
-		riverConfig.Hooks = append(riverConfig.Hooks, riverencrypt.NewEncryptHookConfig(&riverencrypt.EncryptHookConfig{
-			Encryptor:       encryptor,
-			JobKindsInclude: []string{BotProvisionKind},
-		}))
-	}
-	client, err := riverpro.NewClient(riverpropgxv5.New(pool), &riverpro.Config{
-		Config: riverConfig,
-		DurablePeriodicJobs: riverpro.DurablePeriodicJobsConfig{
-			Enabled:      true,
-			PollInterval: time.Second,
-		},
-	})
-	if err != nil {
-		return nil, fmt.Errorf("create RiverPro client: %w", err)
-	}
-	return &Runtime{
-		client: client, pool: pool, schema: schema,
-		purgeEnabled: purgeService != nil, orphanCleanupEnabled: orphanCleanupEnabled, botProvisionEnabled: botProvisionEnabled, uploadEnabled: uploadEnabled,
-		backupEnabled: backupEnabled,
-	}, nil
+	return r, nil
 }
 
+// RegisterHandlers is kept so tests can replace a worker after construction;
+// the built-in workers are already registered by the constructors above.
+
 func (r *Runtime) Start(ctx context.Context) error {
-	if r == nil || r.client == nil {
+	if r == nil || r.pool == nil {
 		return ErrRuntimeNotConfigured
 	}
 	r.mu.Lock()
@@ -190,239 +163,156 @@ func (r *Runtime) Start(ctx context.Context) error {
 	if r.started {
 		return nil
 	}
-	uploadCleanupArgs, err := json.Marshal(UploadCleanupSweepArgs{})
-	if err != nil {
-		return fmt.Errorf("marshal upload cleanup periodic args: %w", err)
+	if err := r.recoverInterrupted(ctx); err != nil {
+		return err
 	}
-	if _, err := r.client.PeriodicJobInsert(ctx, &riverpro.PeriodicJobInsertOpts{
-		ID:          uploadCleanupPeriodicID,
-		Kind:        UploadCleanupSweepKind,
-		Args:        uploadCleanupArgs,
-		Queue:       CleanupQueue,
-		Priority:    2,
-		MaxAttempts: 3,
-		Schedule: &riverpro.PeriodicJobSchedule{
-			CronExpression: uploadCleanupDefaultCron,
-			CronTimezone:   maintenanceTimezone,
-		},
-	}); err != nil && !errors.Is(err, riverpro.ErrPeriodicJobAlreadyExists) {
-		return fmt.Errorf("upsert upload cleanup periodic job: %w", err)
-	}
-	eventCleanupArgs, err := json.Marshal(EventCleanupArgs{Retention: eventCleanupDefaultRetention})
-	if err != nil {
-		return fmt.Errorf("marshal event cleanup periodic args: %w", err)
-	}
-	if _, err := r.client.PeriodicJobInsert(ctx, &riverpro.PeriodicJobInsertOpts{
-		ID:          eventCleanupPeriodicID,
-		Kind:        EventCleanupKind,
-		Args:        eventCleanupArgs,
-		Queue:       CleanupQueue,
-		Priority:    2,
-		MaxAttempts: 3,
-		Schedule: &riverpro.PeriodicJobSchedule{
-			CronExpression: eventCleanupDefaultCron,
-			CronTimezone:   maintenanceTimezone,
-		},
-	}); err != nil && !errors.Is(err, riverpro.ErrPeriodicJobAlreadyExists) {
-		return fmt.Errorf("upsert event cleanup periodic job: %w", err)
-	}
-	if r.purgeEnabled {
-		trashCleanupArgs, err := json.Marshal(TrashCleanupSweepArgs{Retention: "720h"})
-		if err != nil {
-			return fmt.Errorf("marshal trash cleanup periodic args: %w", err)
-		}
-		if _, err := r.client.PeriodicJobInsert(ctx, &riverpro.PeriodicJobInsertOpts{
-			ID:          trashCleanupPeriodicID,
-			Kind:        TrashCleanupSweepKind,
-			Args:        trashCleanupArgs,
-			Queue:       CleanupQueue,
-			Priority:    1,
-			MaxAttempts: 3,
-			Schedule: &riverpro.PeriodicJobSchedule{
-				CronExpression: trashCleanupDefaultCron,
-				CronTimezone:   maintenanceTimezone,
-			},
-		}); err != nil && !errors.Is(err, riverpro.ErrPeriodicJobAlreadyExists) {
-			return fmt.Errorf("upsert trash cleanup periodic job: %w", err)
-		}
-
-		purgeArgs, err := json.Marshal(PurgeSweepArgs{})
-		if err != nil {
-			return fmt.Errorf("marshal purge periodic args: %w", err)
-		}
-		if _, err := r.client.PeriodicJobInsert(ctx, &riverpro.PeriodicJobInsertOpts{
-			ID:          purgePeriodicID,
-			Kind:        PurgeSweepKind,
-			Args:        purgeArgs,
-			Queue:       PurgeQueue,
-			Priority:    1,
-			MaxAttempts: 3,
-			Schedule: &riverpro.PeriodicJobSchedule{
-				CronExpression: pendingDeletionCleanupDefaultCron,
-				CronTimezone:   maintenanceTimezone,
-			},
-		}); err != nil && !errors.Is(err, riverpro.ErrPeriodicJobAlreadyExists) {
-			return fmt.Errorf("upsert purge periodic job: %w", err)
-		}
-	}
-	if r.orphanCleanupEnabled {
-		orphanCleanupArgs, err := json.Marshal(OrphanCleanupArgs{})
-		if err != nil {
-			return fmt.Errorf("marshal orphan cleanup periodic args: %w", err)
-		}
-		if _, err := r.client.PeriodicJobInsert(ctx, &riverpro.PeriodicJobInsertOpts{
-			ID:          orphanCleanupPeriodicID,
-			Kind:        OrphanCleanupKind,
-			Args:        orphanCleanupArgs,
-			Queue:       CleanupQueue,
-			Priority:    3,
-			MaxAttempts: 3,
-			Schedule: &riverpro.PeriodicJobSchedule{
-				CronExpression: orphanCleanupDefaultCron,
-				CronTimezone:   maintenanceTimezone,
-			},
-		}); err != nil && !errors.Is(err, riverpro.ErrPeriodicJobAlreadyExists) {
-			return fmt.Errorf("upsert orphan cleanup periodic job: %w", err)
-		}
+	if err := r.seedPeriodicDefaults(ctx); err != nil {
+		return err
 	}
 	runCtx, cancel := context.WithCancel(ctx)
-	if err := r.client.Start(runCtx); err != nil {
-		cancel()
-		return fmt.Errorf("start RiverPro client: %w", err)
+	queues := map[string]int{CleanupQueue: maintenanceWorkers}
+	if r.uploadEnabled {
+		queues[UploadQueue] = 2
 	}
+	queues["default"] = 1
+	for queue, workers := range queues {
+		for i := 0; i < workers; i++ {
+			r.wg.Add(1)
+			go r.workerLoop(runCtx, queue)
+		}
+	}
+	r.wg.Add(1)
+	go r.schedulerLoop(runCtx)
 	r.cancel = cancel
 	r.started = true
+	r.done = make(chan struct{})
+	go func(done chan struct{}) {
+		r.wg.Wait()
+		close(done)
+	}(r.done)
+	r.poke()
+	return nil
+}
+
+// recoverInterrupted makes jobs left running by a crash or forced kill
+// claimable again.
+func (r *Runtime) recoverInterrupted(ctx context.Context) error {
+	_, err := r.pool.Exec(ctx, `UPDATE jobs SET state = 'available', lease_expires_at = NULL, attempted_at = NULL WHERE state = 'running'`)
+	if err != nil {
+		return fmt.Errorf("recover interrupted jobs: %w", err)
+	}
 	return nil
 }
 
 func (r *Runtime) Stop(ctx context.Context) error {
-	if r == nil || r.client == nil {
+	if r == nil || r.pool == nil {
 		return ErrRuntimeNotConfigured
 	}
 	r.mu.Lock()
-	defer r.mu.Unlock()
 	if !r.started {
+		r.mu.Unlock()
 		return nil
 	}
-	if r.cancel != nil {
-		r.cancel()
-		r.cancel = nil
-	}
-	if err := r.client.Stop(ctx); err != nil {
-		return fmt.Errorf("stop RiverPro client: %w", err)
-	}
+	cancel, done := r.cancel, r.done
 	r.started = false
-	return nil
+	r.cancel = nil
+	r.mu.Unlock()
+	cancel()
+	select {
+	case <-done:
+		return nil
+	case <-ctx.Done():
+		return ctx.Err()
+	}
 }
 
 func (r *Runtime) InsertUploadCleanup(ctx context.Context) error {
-	if r == nil || r.client == nil {
+	if r == nil || r.pool == nil {
 		return ErrRuntimeNotConfigured
 	}
-	if _, err := r.client.Insert(ctx, UploadCleanupSweepArgs{}, nil); err != nil {
-		return fmt.Errorf("insert upload cleanup sweep: %w", err)
-	}
-	return nil
+	_, err := r.enqueue(ctx, UploadCleanupSweepKind, UploadCleanupSweepArgs{}, UploadCleanupSweepArgs{}.InsertOpts(), "")
+	return err
 }
 
 // InsertCleanup is kept for callers using the previous generic name.
-func (r *Runtime) InsertCleanup(ctx context.Context) error {
-	return r.InsertUploadCleanup(ctx)
-}
+func (r *Runtime) InsertCleanup(ctx context.Context) error { return r.InsertUploadCleanup(ctx) }
 
-// SyncBackupPeriodicJob makes the schedule match the settings: it upserts the
-// periodic job when backups are on with an owner recorded, and removes it
-// otherwise. Callers pass the settings rather than the runtime reading them, so
-// the job runtime stays unaware of where backup settings are stored.
+// SyncBackupPeriodicJob makes the backup schedule match the settings: it
+// upserts the periodic job when backups are on with an owner recorded, and
+// removes it otherwise.
 func (r *Runtime) SyncBackupPeriodicJob(ctx context.Context, enabled bool, interval time.Duration, userID int64) error {
-	if r == nil || r.client == nil || !r.backupEnabled {
+	if r == nil || r.pool == nil || !r.backupEnabled {
 		return ErrRuntimeNotConfigured
 	}
 	if !enabled || userID <= 0 || interval <= 0 {
-		// Disabling has to actually stop the schedule. ErrNotFound only means it
-		// was never created, which is the desired end state anyway.
-		if _, err := r.client.PeriodicJobDelete(ctx, BackupPeriodicID); err != nil && !errors.Is(err, rivertype.ErrNotFound) {
-			return fmt.Errorf("delete backup periodic job: %w", err)
-		}
-		return nil
+		_, err := r.pool.Exec(ctx, `DELETE FROM periodic_jobs WHERE id = ?`, BackupPeriodicID)
+		return err
 	}
 	args, err := json.Marshal(BackupArgs{UserID: userID})
 	if err != nil {
 		return fmt.Errorf("marshal backup periodic args: %w", err)
 	}
-	// Insert refuses an id that already exists, so changing the interval would
-	// silently keep the old schedule. Remove first to make this a real upsert;
-	// ErrNotFound just means there was nothing to replace.
-	if _, err := r.client.PeriodicJobDelete(ctx, BackupPeriodicID); err != nil && !errors.Is(err, rivertype.ErrNotFound) {
+	cron := "@every " + interval.String()
+	next, err := nextRunTime(cron, maintenanceTimezone, time.Now().UTC())
+	if err != nil {
+		return fmt.Errorf("compute backup schedule: %w", err)
+	}
+	if _, err := r.pool.Exec(ctx, `DELETE FROM periodic_jobs WHERE id = ?`, BackupPeriodicID); err != nil {
 		return fmt.Errorf("replace backup periodic job: %w", err)
 	}
-	if _, err := r.client.PeriodicJobInsert(ctx, &riverpro.PeriodicJobInsertOpts{
-		ID:    BackupPeriodicID,
-		Kind:  BackupKind,
-		Args:  args,
-		Queue: CleanupQueue,
-		// Low priority: a snapshot is valuable but never urgent, and it must not
-		// delay maintenance work that keeps the drive consistent.
-		Priority:    3,
-		MaxAttempts: 3,
-		Schedule: &riverpro.PeriodicJobSchedule{
-			CronExpression: "@every " + interval.String(),
-			CronTimezone:   maintenanceTimezone,
-		},
-	}); err != nil {
+	if _, err := r.pool.Exec(ctx, `INSERT INTO periodic_jobs (id, kind, args, queue, priority, max_attempts, tags, cron_expression, cron_timezone, next_run_at)
+		VALUES (?, ?, ?, ?, 3, 3, '[]', ?, ?, ?)`, BackupPeriodicID, BackupKind, string(args), CleanupQueue, cron, maintenanceTimezone, next); err != nil {
 		return fmt.Errorf("upsert backup periodic job: %w", err)
 	}
 	return nil
 }
 
-// InsertBackup queues a snapshot now. This is the manual path, and the only one
-// the settings page's button uses.
+// InsertBackup queues a snapshot now (the settings page's "back up now").
 func (r *Runtime) InsertBackup(ctx context.Context, userID int64) (Job, error) {
-	if r == nil || r.client == nil || !r.backupEnabled || userID <= 0 {
+	if r == nil || r.pool == nil || !r.backupEnabled || userID <= 0 {
 		return Job{}, ErrRuntimeNotConfigured
 	}
-	result, err := r.client.Insert(ctx, BackupArgs{UserID: userID}, nil)
+	rec, err := r.enqueue(ctx, BackupKind, BackupArgs{UserID: userID}, BackupArgs{UserID: userID}.InsertOpts(), "")
 	if err != nil {
 		return Job{}, fmt.Errorf("insert backup job: %w", err)
 	}
-	return jobFromRiver(result.Job), nil
+	return jobFromRecord(rec), nil
 }
 
 func (r *Runtime) InsertPurge(ctx context.Context) error {
-	if r == nil || r.client == nil || !r.purgeEnabled {
+	if r == nil || r.pool == nil || !r.purgeEnabled {
 		return ErrRuntimeNotConfigured
 	}
-	if _, err := r.client.Insert(ctx, PurgeSweepArgs{}, nil); err != nil {
-		return fmt.Errorf("insert purge sweep: %w", err)
-	}
-	return nil
+	_, err := r.enqueue(ctx, PurgeSweepKind, PurgeSweepArgs{}, PurgeSweepArgs{}.InsertOpts(), "")
+	return err
 }
 
 func (r *Runtime) InsertBotProvision(ctx context.Context, userID int64, botIDs []int64) (string, error) {
-	if r == nil || r.client == nil || !r.botProvisionEnabled || userID <= 0 {
+	if r == nil || r.pool == nil || !r.botProvisionEnabled || userID <= 0 {
 		return "", ErrRuntimeNotConfigured
 	}
 	botIDs = normalizedBotIDs(botIDs)
 	if len(botIDs) == 0 {
 		return "", nil
 	}
-	result, err := r.client.Insert(ctx, BotProvisionArgs{UserID: userID, BotIDs: botIDs}, nil)
+	args := BotProvisionArgs{UserID: userID, BotIDs: botIDs}
+	rec, err := r.enqueue(ctx, BotProvisionKind, args, args.InsertOpts(), "")
 	if err != nil {
 		return "", fmt.Errorf("insert bot provisioning job: %w", err)
 	}
-	return fmt.Sprintf("%d", result.Job.ID), nil
+	return fmt.Sprintf("%d", rec.ID), nil
 }
 
 func (r *Runtime) InsertUploadBatch(ctx context.Context, args UploadBatchArgs) (Job, error) {
-	if r == nil || r.client == nil || !r.uploadEnabled || args.UserID <= 0 || len(args.Sources) == 0 {
+	if r == nil || r.pool == nil || !r.uploadEnabled || args.UserID <= 0 || len(args.Sources) == 0 {
 		return Job{}, ErrRuntimeNotConfigured
 	}
 	if strings.TrimSpace(args.BatchID) == "" {
 		args.BatchID = uuid.NewString()
 	}
-	result, err := r.client.Insert(ctx, args, nil)
+	rec, err := r.enqueue(ctx, UploadBatchKind, args, args.InsertOpts(), "")
 	if err != nil {
 		return Job{}, fmt.Errorf("insert upload batch: %w", err)
 	}
-	return jobFromRiver(result.Job), nil
+	return jobFromRecord(rec), nil
 }

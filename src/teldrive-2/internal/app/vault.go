@@ -102,9 +102,8 @@ func applyVaultSecrets(cfg *config.Config, secrets vault.Secrets) {
 	if secrets.DataKey != nil {
 		cfg.Security.DataKey = *secrets.DataKey
 	}
-	if secrets.Database != nil {
-		cfg.Database.URL = *secrets.Database
-	}
+	// The SQLite path is never sealed in the vault: it names local storage,
+	// not a credential, and must stay valid even when the vault is locked.
 	if secrets.EncryptionKeys != nil {
 		keys := make(map[int32]string, len(*secrets.EncryptionKeys))
 		for version, key := range *secrets.EncryptionKeys {
@@ -135,9 +134,6 @@ func SecretsOf(cfg config.Config) vault.Secrets {
 	if value := cfg.Security.DataKey; value != "" {
 		secrets.DataKey = &value
 	}
-	if value := cfg.Database.URL; value != "" {
-		secrets.Database = &value
-	}
 	if len(cfg.Encryption.Keys) > 0 {
 		keys := make(map[string]string, len(cfg.Encryption.Keys))
 		for version, key := range cfg.Encryption.Keys {
@@ -161,9 +157,6 @@ func describeVaultSecrets(cfg *config.Config) []string {
 	}
 	if cfg.Security.DataKey != "" {
 		names = append(names, "dataKey")
-	}
-	if cfg.Database.URL != "" {
-		names = append(names, "databaseUrl")
 	}
 	if len(cfg.Encryption.Keys) > 0 {
 		names = append(names, "encryptionKeys")

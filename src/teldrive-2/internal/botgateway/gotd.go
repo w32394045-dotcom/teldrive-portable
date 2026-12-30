@@ -3,12 +3,11 @@ package botgateway
 import (
 	"context"
 	"fmt"
+	tddb "github.com/tgdrive/teldrive/v2/internal/database"
 	"strings"
 
 	"github.com/gotd/td/session"
 	"github.com/gotd/td/tg"
-	"github.com/jackc/pgx/v5/pgxpool"
-
 	"github.com/tgdrive/teldrive/v2/internal/bots"
 	"github.com/tgdrive/teldrive/v2/internal/db/sqlcgen"
 	"github.com/tgdrive/teldrive/v2/internal/telegramstore"
@@ -56,7 +55,7 @@ type ChannelBotProvider struct {
 	queries *sqlcgen.Queries
 }
 
-func NewChannelBotProvider(pool *pgxpool.Pool) (*ChannelBotProvider, error) {
+func NewChannelBotProvider(pool *tddb.Pool) (*ChannelBotProvider, error) {
 	if pool == nil {
 		return nil, bots.ErrInvalidInput
 	}

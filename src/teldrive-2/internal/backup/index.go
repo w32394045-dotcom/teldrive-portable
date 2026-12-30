@@ -245,7 +245,7 @@ const listUsersPageSize int32 = 1000
 
 func listUsers(ctx context.Context, queries Querier) ([]User, error) {
 	rows, err := queries.ListUsers(ctx, sqlcgen.ListUsersParams{
-		PageSize: listUsersPageSize,
+		PageSize: int64(listUsersPageSize),
 	})
 	if err != nil {
 		return nil, fmt.Errorf("backup: list users: %w", err)
@@ -297,7 +297,7 @@ func listFiles(ctx context.Context, queries Querier, userID int64) ([]File, erro
 			SortBy:     "id",
 			SortOrder:  "asc",
 			AfterID:    afterID,
-			PageSize:   indexPageSize,
+			PageSize:   int64(indexPageSize),
 		})
 		if err != nil {
 			return nil, fmt.Errorf("backup: list files: %w", err)
@@ -375,7 +375,7 @@ func fileFromRow(row *sqlcgen.File) File {
 func partFromRow(row *sqlcgen.FilePart) Part {
 	return Part{
 		FileID:      uuidString(row.FileID),
-		PartNo:      row.PartNo,
+		PartNo:      int32(row.PartNo),
 		ChannelID:   row.ChannelID,
 		MessageID:   row.MessageID,
 		PlainSize:   optInt64(row.PlainSize),

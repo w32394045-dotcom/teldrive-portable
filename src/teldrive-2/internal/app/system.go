@@ -254,6 +254,30 @@ type mountResponse struct {
 	Prerequisites sysintegration.Prerequisites `json:"prerequisites"`
 }
 
+// reconnectMount re-establishes a previously working WebDAV mapping once the
+// server is listening again. Windows tries persistent mappings at logon, before
+// Teldrive has started, so that attempt fails; this gives the user their drive
+// back without clicking anything. A changed port or rotated key is handled by
+// Mount itself (stale Teldrive mappings are dropped and recreated).
+func (h *systemHandler) reconnectMount(ctx context.Context) {
+	if h == nil || h.manager == nil || h.store == nil || !h.store.Enabled() {
+		return
+	}
+	_, secret, drive := h.store.MountCredentials()
+	if strings.TrimSpace(secret) == "" || strings.TrimSpace(drive) == "" {
+		return
+	}
+	if !h.manager.CheckPrerequisites(ctx).Ready {
+		return
+	}
+	urlValue := h.mountURL()
+	if _, err := h.manager.Mount(ctx, urlValue, mountUser, secret, drive); err != nil {
+		h.logger.Warn("system.mount.reconnect_failed", "drive", drive, "error", err)
+		return
+	}
+	h.logger.Info("system.mount.reconnected", "drive", drive, "url", urlValue)
+}
+
 // serveMount reports, creates and removes the mapped drive.
 func (h *systemHandler) serveMount(w http.ResponseWriter, r *http.Request, userID int64) {
 	switch r.Method {

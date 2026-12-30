@@ -3,11 +3,8 @@ package jobs
 import (
 	"context"
 	"errors"
-	"time"
-
-	"github.com/riverqueue/river"
-
 	"github.com/tgdrive/teldrive/v2/internal/backup"
+	"time"
 )
 
 // BackupKind is the River job kind for a drive-index snapshot.
@@ -33,8 +30,8 @@ type BackupArgs struct {
 
 func (BackupArgs) Kind() string { return BackupKind }
 
-func (BackupArgs) InsertOpts() river.InsertOpts {
-	return river.InsertOpts{Queue: CleanupQueue, MaxAttempts: 3, Priority: 3}
+func (BackupArgs) InsertOpts() InsertOpts {
+	return InsertOpts{Queue: CleanupQueue, MaxAttempts: 3, Priority: 3}
 }
 
 // BackupRunner is the part of the backup service this worker needs. It is an
@@ -44,7 +41,7 @@ type BackupRunner interface {
 }
 
 type BackupWorker struct {
-	river.WorkerDefaults[BackupArgs]
+	WorkerDefaults[BackupArgs]
 	runner BackupRunner
 }
 
@@ -52,9 +49,9 @@ func NewBackupWorker(runner BackupRunner) *BackupWorker {
 	return &BackupWorker{runner: runner}
 }
 
-func (w *BackupWorker) Timeout(*river.Job[BackupArgs]) time.Duration { return backupTimeout }
+func (w *BackupWorker) Timeout(*Task[BackupArgs]) time.Duration { return backupTimeout }
 
-func (w *BackupWorker) Work(ctx context.Context, job *river.Job[BackupArgs]) error {
+func (w *BackupWorker) Work(ctx context.Context, job *Task[BackupArgs]) error {
 	if w == nil || w.runner == nil {
 		return ErrBackupNotConfigured
 	}
@@ -66,7 +63,7 @@ func (w *BackupWorker) Work(ctx context.Context, job *river.Job[BackupArgs]) err
 		return err
 	}
 	if job.JobRow != nil {
-		return river.RecordOutput(ctx, struct {
+		return recordOutput(ctx, struct {
 			MessageID int64         `json:"messageId"`
 			ChannelID int64         `json:"channelId"`
 			Size      int64         `json:"size"`

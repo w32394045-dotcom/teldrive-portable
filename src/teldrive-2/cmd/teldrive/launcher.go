@@ -1,7 +1,6 @@
 package main
 
 import (
-	"bufio"
 	"context"
 	"errors"
 	"fmt"
@@ -9,81 +8,140 @@ import (
 	"log/slog"
 	"os"
 	"path/filepath"
+	"strings"
 
 	"github.com/spf13/pflag"
 
 	"github.com/tgdrive/teldrive/v2/internal/app"
 	"github.com/tgdrive/teldrive/v2/internal/bundled"
 	"github.com/tgdrive/teldrive/v2/internal/config"
+	"github.com/tgdrive/teldrive/v2/internal/datadir"
+	"github.com/tgdrive/teldrive/v2/internal/desktop"
 	"github.com/tgdrive/teldrive/v2/internal/logging"
+	"github.com/tgdrive/teldrive/v2/internal/pgimport"
 )
 
 // pauseEnv disables the interactive pause, for scripted runs and tests.
 const pauseEnv = "TELDRIVE_NO_PAUSE"
 
-// errNotBundled means the executable is not sitting inside a released portable
-// bundle, so there is no PostgreSQL to manage and nothing to auto-start.
-var errNotBundled = errors.New("not a portable bundle")
+// shellBridge gives the web UI the two native actions a browser cannot do by
+// itself: picking a folder on this computer (for "save to this computer").
+type shellBridge struct{}
 
-// launchBundled starts the whole portable distribution from teldrive.exe alone:
-// first-run keys, the bundled PostgreSQL, the server, and the browser. This is
-// what makes the executable - rather than a batch file - the single entry point.
+func (shellBridge) ChooseFolder(title, initial string) (string, bool) {
+	return desktop.ChooseFolder(title, initial)
+}
+
+// launchBundled starts Teldrive from teldrive.exe regardless of where the
+// executable sits: it makes sure the fixed data directory has a config and
+// keys, opens the SQLite database (creating it only when absent), starts the
+// HTTP server and opens the default browser once the server answers.
 //
-// quiet is set when the launch comes from the login autostart entry: the console
-// stays minimised and no browser is opened, because nobody asked for a window at
-// login time.
+// quiet is set when the launch comes from the login autostart entry: the
+// console is minimised and no browser is opened.
 func launchBundled(ctx context.Context, out io.Writer, quiet bool) error {
 	executable, err := os.Executable()
 	if err != nil {
-		return errNotBundled
+		return err
 	}
-	layout, ok := bundled.Detect(filepath.Dir(executable))
-	if !ok {
-		return errNotBundled
+	exeDir := filepath.Dir(executable)
+	layout, _ := bundled.Detect(exeDir)
+	dataDir := layout.DataDir
+	if err := datadir.Set(dataDir); err != nil {
+		return fmt.Errorf("无法创建数据目录 %s：%w", dataDir, err)
 	}
-	// Relative paths in config.toml (for example ./data/local-telegram) resolve
-	// against the working directory, so the bundle root has to be it.
-	if err := os.Chdir(layout.Root); err != nil {
-		return fmt.Errorf("enter bundle directory: %w", err)
+	for _, sub := range []string{"logs", "backups", "tmp"} {
+		if err := os.MkdirAll(filepath.Join(dataDir, sub), 0o755); err != nil {
+			return fmt.Errorf("无法创建数据子目录 %s：%w", filepath.Join(dataDir, sub), err)
+		}
 	}
 
+	// Existing settings from an older portable bundle sit next to the exe (or in
+	// the working directory). They are copied into the data directory once;
+	// signing-key/data-key travel with them so old data stays readable.
+	workingDir, _ := os.Getwd()
+	legacyRoots := pgimport.DiscoverLegacyBundles(exeDir)
+	// On a fresh install, adopt the config (and its data-key) of the same old
+	// bundle whose database actually holds data. Each v2 extraction had its own
+	// random keys, so mixing bundles would make stored sessions unreadable.
+	if _, statErr := os.Stat(layout.ConfigPath); os.IsNotExist(statErr) && len(legacyRoots) > 0 {
+		if preferred := pgimport.ChooseLegacySource(ctx, legacyRoots, dataDir, nil); preferred != "" {
+			reordered := []string{preferred}
+			for _, root := range legacyRoots {
+				if root != preferred {
+					reordered = append(reordered, root)
+				}
+			}
+			legacyRoots = reordered
+		}
+	}
+	configCandidates := []string{}
+	if len(legacyRoots) > 0 {
+		configCandidates = append(configCandidates, filepath.Join(legacyRoots[0], "config.toml"))
+	}
+	configCandidates = append(configCandidates,
+		filepath.Join(exeDir, "config.toml"),
+		filepath.Join(workingDir, "config.toml"),
+	)
+	for _, root := range legacyRoots[1:] {
+		configCandidates = append(configCandidates, filepath.Join(root, "config.toml"))
+	}
+	configState, err := bundled.EnsureConfig(layout.ConfigPath, configCandidates...)
+	if err != nil {
+		return err
+	}
+	if configState == "migrated" {
+		logMessage := "已沿用旧版配置（复制到数据目录），旧文件保持不动。"
+		if !quiet {
+			fmt.Fprintln(out, logMessage)
+		}
+	}
 	generated, err := bundled.EnsureKeys(layout.ConfigPath)
 	if err != nil {
 		return err
 	}
-	if generated {
-		fmt.Fprintln(out, "      已生成随机 signing-key / data-key")
-	}
 
 	cfg, err := loadBundleConfig(layout.ConfigPath)
 	if err != nil {
-		return err
+		return fmt.Errorf("读取配置失败：%w", err)
 	}
-	// Before anything reads the configuration: a sealed database URL has to be
-	// in place before the launcher starts PostgreSQL from it.
+	cfg.DataDir = dataDir
+	cfg.Database.Path = filepath.Join(dataDir, "teldrive.db")
+	if cfg.Telegram.Backend == "filesystem" && cfg.Telegram.LocalRoot != "" && !filepath.IsAbs(cfg.Telegram.LocalRoot) {
+		cfg.Telegram.LocalRoot = filepath.Join(dataDir, "local-telegram")
+	}
 	unlocked, err := app.UnlockVault(ctx, &cfg, nil)
 	if err != nil {
 		return err
 	}
-	logger, err := logging.NewLogger(out, cfg.Logging.LogLevel, cfg.Logging.LogFormat)
+
+	logSink, err := logging.NewRotatingFile(filepath.Join(dataDir, "logs", "teldrive.log"), 10<<20, 5)
+	if err != nil {
+		return err
+	}
+	defer logSink.Close()
+	var logWriter io.Writer = logSink
+	if !quiet {
+		logWriter = io.MultiWriter(logSink, out)
+	}
+	logger, err := logging.NewLogger(logWriter, cfg.Logging.LogLevel, cfg.Logging.LogFormat)
 	if err != nil {
 		return err
 	}
 	slog.SetDefault(logger)
 
 	launcher := bundled.New(layout, out, logger)
-	launcher.SetDatabase(cfg.Database.URL)
 	launcher.SetHTTPAddress(cfg.HTTP.Address)
 
-	// A second double-click must find the running server rather than start a
-	// rival one, and after the port has moved once the configuration no longer
-	// names it -- which is why the launcher, not the config file, answers this.
+	// A second double-click must find the running server instead of starting a
+	// rival one; it only opens the browser page.
 	if running := launcher.RunningAddress(ctx); running != "" {
+		if quiet {
+			return nil
+		}
 		fmt.Fprintf(out, "Teldrive 已经在运行，正在打开 %s\n", running)
 		return bundled.OpenBrowser(running)
 	}
-	// The port is the launcher's to choose: the bundle cannot assume the one in
-	// the configuration is free on somebody else's machine.
 	address, err := launcher.SelectAddress(ctx)
 	if err != nil {
 		return err
@@ -91,38 +149,57 @@ func launchBundled(ctx context.Context, out io.Writer, quiet bool) error {
 	cfg.HTTP.Address = address
 	serverURL := launcher.ServerURL()
 
-	if err := launcher.Prepare(ctx); err != nil {
-		return err
-	}
-	// Only a PostgreSQL this process started is stopped again on exit.
-	defer launcher.StopPostgres()
-
-	fmt.Fprintf(out, "[3/3] 启动 Teldrive 服务：%s\n", serverURL)
-	if quiet {
-		fmt.Fprintln(out, "      以开机自启方式启动：窗口保持最小化，不打开浏览器。")
-	} else {
+	if !quiet {
 		fmt.Fprintln(out, "------------------------------------------------------------")
-		fmt.Fprintln(out, "  浏览器稍后会自动打开。首次使用请在页面里登录 Telegram。")
-		fmt.Fprintln(out, "  按 Ctrl+C 或关闭本窗口即可停止服务。")
+		fmt.Fprintf(out, "  Teldrive %s\n", buildVersion())
+		fmt.Fprintf(out, "  本机地址：%s\n", serverURL)
+		fmt.Fprintf(out, "  数据目录：%s\n", dataDir)
+		fmt.Fprintln(out, "  浏览器稍后会自动打开；按 Ctrl+C 或关闭本窗口即可停止服务。")
+		if generated {
+			fmt.Fprintln(out, "  首次运行：已生成随机的签名密钥与数据密钥。")
+		}
 		fmt.Fprintln(out, "------------------------------------------------------------")
-		go launcher.OpenBrowserWhenReady(ctx, serverURL)
 	}
 
-	application, err := app.New(ctx, cfg, app.Dependencies{Logger: logger, Version: buildVersion(), VaultKey: unlocked.Key})
+	// First run after upgrading from v2.x: if an old portable bundle with a
+	// PostgreSQL cluster exists, copy its rows into the fresh SQLite database.
+	// The original cluster is never modified (a temporary copy is started on a
+	// private port, read, and stopped). Failure is logged, never fatal.
+	if report, importErr := pgimport.MaybeAutoImport(ctx, dataDir, legacyRoots, logger); importErr != nil {
+		logger.Warn("legacy_import.not_imported", "error", importErr)
+		if !quiet {
+			fmt.Fprintln(out, "提示：发现旧版数据，但自动导入未完成；本次将以新数据库启动。详情见日志。")
+		}
+	} else if report != nil {
+		logger.Info("legacy_import.report", "counts", report.Counts, "source", report.Source)
+		if !quiet {
+			fmt.Fprintf(out, "已从旧版导入数据：用户 %d、文件 %d、分片 %d。旧目录保持原样。\n",
+				report.Counts["users"], report.Counts["files"], report.Counts["file_parts"])
+		}
+	}
+
+	application, err := app.New(ctx, cfg, app.Dependencies{
+		Logger: logger, Version: buildVersion(), VaultKey: unlocked.Key, Desktop: shellBridge{},
+	})
 	if err != nil {
-		return fmt.Errorf("initialize TelDrive: %w", err)
+		return fmt.Errorf("初始化 Teldrive 失败：%w（日志：%s）", err, logSink.Path())
 	}
 	logger.Info("application.starting", "address", cfg.HTTP.Address, "version", buildVersion(), "commit", commit)
+	if !quiet {
+		go launcher.OpenBrowserWhenReady(ctx, serverURL)
+	}
 	if err := application.Run(ctx); err != nil && !errors.Is(err, context.Canceled) {
 		return err
 	}
 	logger.Info("application.stopped")
-	fmt.Fprintln(out, "Teldrive 已停止。")
+	if !quiet {
+		fmt.Fprintln(out, "Teldrive 已停止。")
+	}
 	return nil
 }
 
-// loadBundleConfig loads the bundle's config.toml through the same loader the
-// `run` subcommand uses, so every option keeps working.
+// loadBundleConfig loads the data directory's config.toml through the same
+// loader the `run` subcommand uses, so every option keeps working.
 func loadBundleConfig(configPath string) (config.Config, error) {
 	flags := pflag.NewFlagSet("teldrive", pflag.ContinueOnError)
 	loader := config.NewLoader()
@@ -131,24 +208,6 @@ func loadBundleConfig(configPath string) (config.Config, error) {
 		return config.Config{}, err
 	}
 	return loader.Load(flags)
-}
-
-// writeLauncherHint documents the command line. It is only reached when the
-// executable is not inside a bundle, because inside one the launcher above runs.
-func writeLauncherHint(out io.Writer, version string) {
-	fmt.Fprintf(out, `Teldrive %s
-
-这个可执行文件不在便携包目录里，因此没有随包的 PostgreSQL 可以自动启动。
-便携包请直接双击 teldrive.exe，它会在首次运行时自动生成密钥、初始化并启动
-内置数据库，然后打开浏览器。
-
-命令行用法：
-
-  teldrive run -c config.toml    前台运行服务
-  teldrive check -c config.toml  只校验配置与依赖
-  teldrive version               查看版本
-  teldrive --help                查看所有命令
-`, version)
 }
 
 // pauseWhenDoubleClicked keeps the console window open when the binary was
@@ -163,5 +222,15 @@ func pauseWhenDoubleClicked(in *os.File, out io.Writer) {
 		return
 	}
 	fmt.Fprint(out, "\n按回车键关闭此窗口 ... ")
-	_, _ = bufio.NewReader(in).ReadString('\n')
+	buf := make([]byte, 1)
+	_, _ = in.Read(buf)
+}
+
+// ensureDataDirForCLI pins the data directory for run/check so vault and
+// settings files resolve to the same fixed location as the launcher.
+func ensureDataDirForCLI(cfg *config.Config) error {
+	if strings.TrimSpace(cfg.DataDir) == "" {
+		cfg.DataDir = datadir.Default()
+	}
+	return datadir.Set(cfg.DataDir)
 }

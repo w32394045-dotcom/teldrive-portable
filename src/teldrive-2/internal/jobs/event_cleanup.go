@@ -4,12 +4,10 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	tddb "github.com/tgdrive/teldrive/v2/internal/database"
 	"time"
 
 	"github.com/jackc/pgx/v5/pgtype"
-	"github.com/jackc/pgx/v5/pgxpool"
-	"github.com/riverqueue/river"
-
 	"github.com/tgdrive/teldrive/v2/internal/db/sqlcgen"
 )
 
@@ -23,25 +21,25 @@ type EventCleanupArgs struct {
 
 func (EventCleanupArgs) Kind() string { return EventCleanupKind }
 
-func (EventCleanupArgs) InsertOpts() river.InsertOpts {
-	return river.InsertOpts{Queue: CleanupQueue, MaxAttempts: 3, Priority: 2}
+func (EventCleanupArgs) InsertOpts() InsertOpts {
+	return InsertOpts{Queue: CleanupQueue, MaxAttempts: 3, Priority: 2}
 }
 
 type EventCleanupWorker struct {
-	river.WorkerDefaults[EventCleanupArgs]
+	WorkerDefaults[EventCleanupArgs]
 	queries *sqlcgen.Queries
 	now     func() time.Time
 }
 
-func NewEventCleanupWorker(pool *pgxpool.Pool) *EventCleanupWorker {
+func NewEventCleanupWorker(pool *tddb.Pool) *EventCleanupWorker {
 	return &EventCleanupWorker{queries: sqlcgen.New(pool), now: time.Now}
 }
 
-func (w *EventCleanupWorker) Timeout(*river.Job[EventCleanupArgs]) time.Duration {
+func (w *EventCleanupWorker) Timeout(*Task[EventCleanupArgs]) time.Duration {
 	return 30 * time.Minute
 }
 
-func (w *EventCleanupWorker) Work(ctx context.Context, job *river.Job[EventCleanupArgs]) error {
+func (w *EventCleanupWorker) Work(ctx context.Context, job *Task[EventCleanupArgs]) error {
 	if w == nil || w.queries == nil || w.now == nil {
 		return ErrEventCleanupNotConfigured
 	}
@@ -55,7 +53,7 @@ func (w *EventCleanupWorker) Work(ctx context.Context, job *river.Job[EventClean
 		return fmt.Errorf("delete expired user events: %w", err)
 	}
 	if job.JobRow != nil {
-		return river.RecordOutput(ctx, struct {
+		return recordOutput(ctx, struct {
 			Deleted int64     `json:"deleted"`
 			Cutoff  time.Time `json:"cutoff"`
 		}{Deleted: deleted, Cutoff: cutoff})

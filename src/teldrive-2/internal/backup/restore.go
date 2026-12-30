@@ -4,15 +4,13 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	tddb "github.com/tgdrive/teldrive/v2/internal/database"
 	"log/slog"
 	"strings"
 	"time"
 
 	"github.com/google/uuid"
-	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgtype"
-	"github.com/jackc/pgx/v5/pgxpool"
-
 	"github.com/tgdrive/teldrive/v2/internal/db/sqlcgen"
 )
 
@@ -117,12 +115,12 @@ type RestoreResult struct {
 // Table names still come from sqlcgen.QualifiedName so a custom schema keeps
 // working exactly like the rest of the application.
 type Restorer struct {
-	pool    *pgxpool.Pool
+	pool    *tddb.Pool
 	logger  *slog.Logger
 	timeout time.Duration
 }
 
-func NewRestorer(pool *pgxpool.Pool, logger *slog.Logger) *Restorer {
+func NewRestorer(pool *tddb.Pool, logger *slog.Logger) *Restorer {
 	if logger == nil {
 		logger = slog.Default()
 	}
@@ -154,18 +152,16 @@ func (r *Restorer) Apply(ctx context.Context, userID int64, index *Index, mode R
 	result := RestoreResult{Mode: mode, Orphans: nil}
 	now := started.UTC()
 
-	// The leaf-first delete has to see the real thing, and the enum casts below
-	// have to name the configured schema.
-	filesTable := sqlcgen.QualifiedName("files")
-	partsTable := sqlcgen.QualifiedName("file_parts")
-	channelsTable := sqlcgen.QualifiedName("channels")
-	sessionsTable := sqlcgen.QualifiedName("upload_sessions")
-	usersTable := sqlcgen.QualifiedName("users")
-	kindEnum := sqlcgen.QualifiedName("file_kind")
-	statusEnum := sqlcgen.QualifiedName("file_status")
-	healthEnum := sqlcgen.QualifiedName("channel_health")
+	filesTable := "files"
+	partsTable := "file_parts"
+	channelsTable := "channels"
+	sessionsTable := "upload_sessions"
+	usersTable := "users"
+	kindEnum := ""
+	statusEnum := ""
+	healthEnum := ""
 
-	tx, err := r.pool.BeginTx(ctx, pgx.TxOptions{})
+	tx, err := r.pool.BeginTx(ctx, tddb.TxOptions{})
 	if err != nil {
 		return RestoreResult{}, fmt.Errorf("backup: begin restore: %w", err)
 	}
@@ -260,17 +256,17 @@ func countFolders(index *Index, present map[string]bool, orphans []string) int {
 // revoked administrator rights on a live instance would be a privilege
 // escalation triggered by reading a chat message. The cosmetic fields are
 // updated, because those are what the file list shows.
-func restoreUsers(ctx context.Context, tx pgx.Tx, table string, users []User) (int, error) {
+func restoreUsers(ctx context.Context, tx *tddb.Tx, table string, users []User) (int, error) {
 	if len(users) == 0 {
 		return 0, nil
 	}
 	statement := fmt.Sprintf(`INSERT INTO %s (user_id, display_name, username, premium, created_at, updated_at)
-VALUES ($1, $2, $3, $4, now(), now())
+VALUES (?, ?, ?, ?, td_now(), td_now())
 ON CONFLICT (user_id) DO UPDATE
 SET display_name = EXCLUDED.display_name,
     username = EXCLUDED.username,
     premium = EXCLUDED.premium,
-    updated_at = now()`, table)
+    updated_at = td_now()`, table)
 
 	rows := make([][]any, 0, len(users))
 	for _, user := range users {
@@ -291,14 +287,14 @@ SET display_name = EXCLUDED.display_name,
 // restoreChannels upserts the channel rows the index refers to. Channels are
 // never deleted here: a channel id is also referenced by uploads and by parts
 // that may belong to files the index does not mention.
-func restoreChannels(ctx context.Context, tx pgx.Tx, table, healthEnum string, userID int64, channels []Channel) error {
+func restoreChannels(ctx context.Context, tx *tddb.Tx, table, healthEnum string, userID int64, channels []Channel) error {
 	if len(channels) == 0 {
 		return nil
 	}
 	statement := fmt.Sprintf(`INSERT INTO %s (channel_id, user_id, name, selected, health, created_at, updated_at)
-VALUES ($1, $2, $3, $4, $5::text::%s, now(), now())
+VALUES (?, ?, ?, ?, ?, td_now(), td_now())
 ON CONFLICT (user_id, channel_id) DO UPDATE
-SET name = EXCLUDED.name, selected = EXCLUDED.selected, health = EXCLUDED.health, updated_at = now()`, table, healthEnum)
+SET name = EXCLUDED.name, selected = EXCLUDED.selected, health = EXCLUDED.health, updated_at = td_now()`, table)
 
 	rows := make([][]any, 0, len(channels))
 	for _, channel := range channels {
@@ -327,8 +323,8 @@ SET name = EXCLUDED.name, selected = EXCLUDED.selected, health = EXCLUDED.health
 
 // existingFileIDs reads the ids already in the catalog, so a merge knows what to
 // skip and every mode knows which parents can be attached to.
-func existingFileIDs(ctx context.Context, tx pgx.Tx, table string, userID int64) (map[string]bool, error) {
-	rows, err := tx.Query(ctx, fmt.Sprintf("SELECT id::text FROM %s WHERE user_id = $1", table), userID)
+func existingFileIDs(ctx context.Context, tx *tddb.Tx, table string, userID int64) (map[string]bool, error) {
+	rows, err := tx.QueryContext(ctx, fmt.Sprintf("SELECT CAST(id AS TEXT) FROM %s WHERE user_id = ?", table), userID)
 	if err != nil {
 		return nil, fmt.Errorf("backup: list existing files: %w", err)
 	}
@@ -355,13 +351,13 @@ func existingFileIDs(ctx context.Context, tx pgx.Tx, table string, userID int64)
 // loop removes one generation of leaves at a time, which is the only ordering
 // that is guaranteed to satisfy it. Trash goes too: overwrite means "be exactly
 // this snapshot", and the bytes remain in Telegram regardless.
-func wipeCatalog(ctx context.Context, tx pgx.Tx, filesTable, sessionsTable string, userID int64) (int, error) {
+func wipeCatalog(ctx context.Context, tx *tddb.Tx, filesTable, sessionsTable string, userID int64) (int, error) {
 	// Open uploads hold a parent_id reference into the catalog. Deleting their
 	// folders under a running upload would corrupt it, so refuse instead of
 	// guessing.
 	var active int
-	if err := tx.QueryRow(ctx, fmt.Sprintf(
-		`SELECT count(*) FROM %s WHERE user_id = $1 AND state IN ('open', 'completing') AND expires_at > now()`,
+	if err := tx.QueryRowContext(ctx, fmt.Sprintf(
+		`SELECT count(*) FROM %s WHERE user_id = ? AND state IN ('open', 'completing') AND expires_at > td_now()`,
 		sessionsTable), userID).Scan(&active); err != nil {
 		return 0, fmt.Errorf("backup: count active uploads: %w", err)
 	}
@@ -370,31 +366,32 @@ func wipeCatalog(ctx context.Context, tx pgx.Tx, filesTable, sessionsTable strin
 	}
 	// Everything left is finished or abandoned; its folder link is meaningless
 	// and it would otherwise block the delete below.
-	if _, err := tx.Exec(ctx, fmt.Sprintf(
-		`UPDATE %s SET parent_id = NULL WHERE user_id = $1 AND parent_id IS NOT NULL`,
+	if _, err := tx.ExecContext(ctx, fmt.Sprintf(
+		`UPDATE %s SET parent_id = NULL WHERE user_id = ? AND parent_id IS NOT NULL`,
 		sessionsTable), userID); err != nil {
 		return 0, fmt.Errorf("backup: detach upload sessions: %w", err)
 	}
 
-	deleteLeaves := fmt.Sprintf(`DELETE FROM %s f
-WHERE f.user_id = $1
+	deleteLeaves := fmt.Sprintf(`DELETE FROM %s
+WHERE user_id = ?
   AND NOT EXISTS (
-      SELECT 1 FROM %s c WHERE c.parent_id = f.id AND c.user_id = f.user_id
-  )`, filesTable, filesTable)
+      SELECT 1 FROM %s c WHERE c.parent_id = %s.id AND c.user_id = %s.user_id
+  )`, filesTable, filesTable, filesTable, filesTable)
 
 	deleted := 0
 	for round := 0; round < maxDeleteRounds; round++ {
-		tag, err := tx.Exec(ctx, deleteLeaves, userID)
+		tag, err := tx.ExecContext(ctx, deleteLeaves, userID)
 		if err != nil {
 			return 0, fmt.Errorf("backup: clear catalog: %w", err)
 		}
-		affected := int(tag.RowsAffected())
+		rowsAffected, _ := tag.RowsAffected()
+		affected := int(rowsAffected)
 		deleted += affected
 		if affected == 0 {
 			// Nothing was removable: either the catalog is empty, which is the
 			// good case, or a cycle is holding rows back.
 			var remaining int
-			if err := tx.QueryRow(ctx, fmt.Sprintf(`SELECT count(*) FROM %s WHERE user_id = $1`, filesTable), userID).Scan(&remaining); err != nil {
+			if err := tx.QueryRowContext(ctx, fmt.Sprintf(`SELECT count(*) FROM %s WHERE user_id = ?`, filesTable), userID).Scan(&remaining); err != nil {
 				return 0, fmt.Errorf("backup: count remaining files: %w", err)
 			}
 			if remaining > 0 {
@@ -413,12 +410,12 @@ WHERE f.user_id = $1
 // a set of rows with no dependencies between them and a single batched statement
 // is enough. Rows left over after the waves stop are orphans: their parent is in
 // neither the catalog nor the index, so the foreign key would reject them.
-func insertFiles(ctx context.Context, tx pgx.Tx, table, kindEnum, statusEnum string, userID int64, files []File, present map[string]bool, now time.Time) (inserted, skipped int, orphans []string, err error) {
+func insertFiles(ctx context.Context, tx *tddb.Tx, table, kindEnum, statusEnum string, userID int64, files []File, present map[string]bool, now time.Time) (inserted, skipped int, orphans []string, err error) {
 	statement := fmt.Sprintf(`INSERT INTO %s (
     id, user_id, parent_id, name, kind, mime_type, size, hash_algorithm, hash_value,
     encryption, encryption_key_version, status, mod_time, generation, created_at, updated_at, deleted_at
-) VALUES ($1, $2, $3, $4, $5::text::%s, $6, $7, $8, $9, $10, $11, $12::text::%s, $13, $14, $15, $16, NULL)
-ON CONFLICT (id) DO NOTHING`, table, kindEnum, statusEnum)
+) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, NULL)
+ON CONFLICT (id) DO NOTHING`, table)
 
 	pending := make([]File, 0, len(files))
 	for _, file := range files {
@@ -509,9 +506,9 @@ func fileInsertArgs(file File, userID int64, now time.Time) []any {
 // insertParts writes the message mapping. A part whose file did not make it into
 // the catalog is counted and dropped: file_parts references files, so keeping it
 // is not an option.
-func insertParts(ctx context.Context, tx pgx.Tx, table string, parts []Part, present map[string]bool) (inserted, skipped int, err error) {
+func insertParts(ctx context.Context, tx *tddb.Tx, table string, parts []Part, present map[string]bool) (inserted, skipped int, err error) {
 	statement := fmt.Sprintf(`INSERT INTO %s (file_id, part_no, channel_id, message_id, plain_size, stored_size, checksum, salt, block_hashes, created_at)
-VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, now())
+VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, td_now())
 ON CONFLICT DO NOTHING`, table)
 
 	rows := make([][]any, 0, len(parts))
@@ -543,26 +540,18 @@ ON CONFLICT DO NOTHING`, table)
 
 // execBatches runs one statement for many argument rows, pipelined in bounded
 // batches so each batch costs a single round trip.
-func execBatches(ctx context.Context, tx pgx.Tx, statement string, rows [][]any) (int64, error) {
+func execBatches(ctx context.Context, tx *tddb.Tx, statement string, rows [][]any) (int64, error) {
 	var affected int64
-	for start := 0; start < len(rows); start += restoreBatchSize {
-		end := min(start+restoreBatchSize, len(rows))
-		batch := &pgx.Batch{}
-		for _, row := range rows[start:end] {
-			batch.Queue(statement, row...)
-		}
-		results := tx.SendBatch(ctx, batch)
-		for index := start; index < end; index++ {
-			tag, err := results.Exec()
-			if err != nil {
-				_ = results.Close()
-				return affected, err
-			}
-			affected += tag.RowsAffected()
-		}
-		if err := results.Close(); err != nil {
+	for _, row := range rows {
+		result, err := tx.ExecContext(ctx, statement, row...)
+		if err != nil {
 			return affected, err
 		}
+		n, err := result.RowsAffected()
+		if err != nil {
+			return affected, err
+		}
+		affected += n
 	}
 	return affected, nil
 }

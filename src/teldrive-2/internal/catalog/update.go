@@ -3,10 +3,10 @@ package catalog
 import (
 	"context"
 	"errors"
+	tddb "github.com/tgdrive/teldrive/v2/internal/database"
 	"time"
 
 	"github.com/google/uuid"
-	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgtype"
 
 	"github.com/tgdrive/teldrive/v2/internal/db/sqlcgen"
@@ -39,7 +39,7 @@ func (s *Service) Update(ctx context.Context, in UpdateInput) (*sqlcgen.File, er
 		UserID:             in.UserID,
 		ExpectedGeneration: dbtypes.OptionalInt8(in.ExpectedGeneration),
 	})
-	if errors.Is(err, pgx.ErrNoRows) {
+	if errors.Is(err, tddb.ErrNoRows) {
 		if in.ExpectedGeneration != nil {
 			return nil, ErrPrecondition
 		}

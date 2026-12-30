@@ -171,9 +171,9 @@ func (d *Downloader) resolveMissingPartSizes(ctx context.Context, session telegr
 		part.StoredSize.Int64, part.StoredSize.Valid = stored.Size, true
 		part.PlainSize.Int64, part.PlainSize.Valid = plainSize, true
 		if batchBackfiller != nil {
-			resolvedSizes[part.PartNo] = [2]int64{plainSize, stored.Size}
+			resolvedSizes[int32(part.PartNo)] = [2]int64{plainSize, stored.Size}
 		} else if backfiller != nil {
-			if err := backfiller.UpdatePartSizes(ctx, fileID, part.PartNo, plainSize, stored.Size); err != nil {
+			if err := backfiller.UpdatePartSizes(ctx, fileID, int32(part.PartNo), plainSize, stored.Size); err != nil {
 				return err
 			}
 		}
@@ -436,7 +436,7 @@ func planSegments(parts []*sqlcgen.FilePart, totalSize, offset, requestedLength 
 
 	var layoutSize int64
 	for index, part := range parts {
-		if part == nil || part.PartNo != int32(index+1) || !part.PlainSize.Valid || part.PlainSize.Int64 <= 0 || part.ChannelID == 0 || part.MessageID <= 0 || !part.StoredSize.Valid || part.StoredSize.Int64 <= 0 {
+		if part == nil || part.PartNo != int64(index+1) || !part.PlainSize.Valid || part.PlainSize.Int64 <= 0 || part.ChannelID == 0 || part.MessageID <= 0 || !part.StoredSize.Valid || part.StoredSize.Int64 <= 0 {
 			return nil, 0, ErrCorruptPartLayout
 		}
 		layoutSize += part.PlainSize.Int64

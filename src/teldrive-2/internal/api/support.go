@@ -260,7 +260,7 @@ func uploadPart(part *sqlcgen.UploadPart) (gen.UploadPart, error) {
 		return gen.UploadPart{}, errors.New("upload part has invalid upload id")
 	}
 	result := gen.UploadPart{
-		UploadId: apiUUID(uploadID), PartNo: part.PartNo, State: gen.UploadPartState(part.State),
+		UploadId: apiUUID(uploadID), PartNo: int32(part.PartNo), State: gen.UploadPartState(part.State),
 		PlainSize: part.PlainSize, CreatedAt: part.CreatedAt.Time, UpdatedAt: part.UpdatedAt.Time,
 	}
 	if part.StoredSize.Valid {

@@ -2,19 +2,15 @@ package jobs
 
 import (
 	"context"
+	"database/sql"
 	"encoding/json"
 	"errors"
 	"fmt"
-	"reflect"
-	"slices"
 	"strings"
 	"time"
 
-	"github.com/divyam234/riverpro"
-	prodriver "github.com/divyam234/riverpro/driver"
-	"github.com/jackc/pgx/v5"
-	"github.com/riverqueue/river"
-	"github.com/riverqueue/river/riverdriver"
+	"github.com/google/uuid"
+	"github.com/jackc/pgx/v5/pgtype"
 )
 
 var ErrInvalidJobState = errors.New("invalid job state")
@@ -84,86 +80,130 @@ type PeriodicTemplate struct {
 	DefaultCronTimezone   string
 }
 
-func (r *Runtime) Get(ctx context.Context, id int64) (Job, error) {
-	if r == nil || r.client == nil {
-		return Job{}, ErrRuntimeNotConfigured
-	}
-	row, err := r.client.JobGet(ctx, id)
-	if err != nil {
-		return Job{}, err
-	}
-	return jobFromRiver(row), nil
-}
-
 func (r *Runtime) ListQueues(ctx context.Context) ([]Queue, error) {
-	if r == nil || r.client == nil {
+	if r == nil || r.pool == nil {
 		return nil, ErrRuntimeNotConfigured
 	}
-	executor := r.client.Driver().GetExecutor()
-	rows, err := executor.QueueList(ctx, &riverdriver.QueueListParams{Max: 1000, Schema: r.schema})
+	rows, err := r.pool.QueryContext(ctx, `SELECT name, paused_at FROM job_queues`)
 	if err != nil {
 		return nil, fmt.Errorf("list queues: %w", err)
 	}
-	names := make([]string, 0, len(rows))
-	for _, row := range rows {
-		names = append(names, row.Name)
+	defer rows.Close()
+	byName := map[string]*Queue{}
+	for rows.Next() {
+		var name string
+		var pausedAt pgtype.Timestamptz
+		if err := rows.Scan(&name, &pausedAt); err != nil {
+			return nil, err
+		}
+		byName[name] = &Queue{Name: name, Paused: pausedAt.Valid}
 	}
-	counts, err := executor.JobCountByQueueAndState(ctx, &riverdriver.JobCountByQueueAndStateParams{
-		QueueNames: names,
-		Schema:     r.schema,
-	})
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	// Queues that have jobs but no pause row yet.
+	jobRows, err := r.pool.QueryContext(ctx, `SELECT DISTINCT queue FROM jobs UNION SELECT DISTINCT queue FROM periodic_jobs`)
+	if err != nil {
+		return nil, fmt.Errorf("list job queues: %w", err)
+	}
+	for jobRows.Next() {
+		var name string
+		if err := jobRows.Scan(&name); err != nil {
+			jobRows.Close()
+			return nil, err
+		}
+		if byName[name] == nil {
+			byName[name] = &Queue{Name: name}
+		}
+	}
+	jobRows.Close()
+	countRows, err := r.pool.QueryContext(ctx, `SELECT queue, state, count(*) FROM jobs GROUP BY queue, state`)
 	if err != nil {
 		return nil, fmt.Errorf("count queue jobs: %w", err)
 	}
-	countByQueue := make(map[string]*riverdriver.JobCountByQueueAndStateResult, len(counts))
-	for _, count := range counts {
-		countByQueue[count.Queue] = count
-	}
-	result := make([]Queue, 0, len(rows))
-	for _, row := range rows {
-		queue := Queue{Name: row.Name, Paused: row.PausedAt != nil}
-		if count := countByQueue[row.Name]; count != nil {
-			queue.Available = int64(count.CountAvailable)
-			queue.Running = int64(count.CountRunning)
+	defer countRows.Close()
+	for countRows.Next() {
+		var queue, state string
+		var count int64
+		if err := countRows.Scan(&queue, &state, &count); err != nil {
+			return nil, err
 		}
-		result = append(result, queue)
+		q := byName[queue]
+		if q == nil {
+			continue
+		}
+		switch state {
+		case "available":
+			q.Available = count
+		case "running":
+			q.Running = count
+		case "retryable":
+			q.Retryable = count
+		case "scheduled":
+			q.Scheduled = count
+		}
 	}
-	slices.SortFunc(result, func(a, b Queue) int { return strings.Compare(a.Name, b.Name) })
+	if err := countRows.Err(); err != nil {
+		return nil, err
+	}
+	result := make([]Queue, 0, len(byName))
+	for _, q := range byName {
+		result = append(result, *q)
+	}
+	sortQueues(result)
 	return result, nil
+}
+
+func sortQueues(items []Queue) {
+	for i := 1; i < len(items); i++ {
+		for j := i; j > 0 && items[j].Name < items[j-1].Name; j-- {
+			items[j], items[j-1] = items[j-1], items[j]
+		}
+	}
 }
 
 func (r *Runtime) ListQueuesForUser(ctx context.Context, userID int64) ([]Queue, error) {
 	if r == nil || r.pool == nil || userID <= 0 {
 		return nil, ErrRuntimeNotConfigured
 	}
-	jobTable := pgx.Identifier{r.schema, "river_job"}.Sanitize()
-	rows, err := r.pool.Query(ctx, fmt.Sprintf(`
-SELECT queue,
-       count(*) FILTER (WHERE state::text = 'available'),
-       count(*) FILTER (WHERE state::text = 'running'),
-       count(*) FILTER (WHERE state::text = 'retryable'),
-       count(*) FILTER (WHERE state::text = 'scheduled')
-FROM %s
-WHERE args->>'user_id' = $1
-GROUP BY queue
-ORDER BY queue`, jobTable), fmt.Sprintf("%d", userID))
+	rows, err := r.pool.QueryContext(ctx, `SELECT queue, state, count(*) FROM jobs
+		WHERE CAST(json_extract(args, '$.user_id') AS INTEGER) = ? GROUP BY queue, state`, userID)
 	if err != nil {
 		return nil, fmt.Errorf("list user queues: %w", err)
 	}
 	defer rows.Close()
-	result := make([]Queue, 0)
+	byName := map[string]*Queue{}
 	for rows.Next() {
-		var queue Queue
-		if err := rows.Scan(&queue.Name, &queue.Available, &queue.Running, &queue.Retryable, &queue.Scheduled); err != nil {
+		var queue, state string
+		var count int64
+		if err := rows.Scan(&queue, &state, &count); err != nil {
 			return nil, fmt.Errorf("scan user queue: %w", err)
 		}
-		result = append(result, queue)
+		q := byName[queue]
+		if q == nil {
+			q = &Queue{Name: queue}
+			byName[queue] = q
+		}
+		switch state {
+		case "available":
+			q.Available = count
+		case "running":
+			q.Running = count
+		case "retryable":
+			q.Retryable = count
+		case "scheduled":
+			q.Scheduled = count
+		}
 	}
 	if err := rows.Err(); err != nil {
 		return nil, fmt.Errorf("iterate user queues: %w", err)
 	}
-	global, err := r.ListQueues(ctx)
-	if err == nil {
+	result := make([]Queue, 0, len(byName))
+	for _, q := range byName {
+		result = append(result, *q)
+	}
+	sortQueues(result)
+	if global, err := r.ListQueues(ctx); err == nil {
 		paused := make(map[string]bool, len(global))
 		for _, queue := range global {
 			paused[queue.Name] = queue.Paused
@@ -176,95 +216,144 @@ ORDER BY queue`, jobTable), fmt.Sprintf("%d", userID))
 }
 
 func (r *Runtime) PauseQueue(ctx context.Context, name string) error {
-	if r == nil || r.client == nil {
+	if r == nil || r.pool == nil {
 		return ErrRuntimeNotConfigured
 	}
-	return r.client.QueuePause(ctx, name, nil)
+	_, err := r.pool.Exec(ctx, `INSERT INTO job_queues (name, paused_at) VALUES (?, td_now())
+		ON CONFLICT(name) DO UPDATE SET paused_at = COALESCE(paused_at, td_now())`, name)
+	return err
 }
 
 func (r *Runtime) ResumeQueue(ctx context.Context, name string) error {
-	if r == nil || r.client == nil {
+	if r == nil || r.pool == nil {
 		return ErrRuntimeNotConfigured
 	}
-	return r.client.QueueResume(ctx, name, nil)
+	_, err := r.pool.Exec(ctx, `UPDATE job_queues SET paused_at = NULL WHERE name = ?`, name)
+	if err == nil {
+		r.poke()
+	}
+	return err
 }
 
 func (r *Runtime) Purge(ctx context.Context, state string) (int64, error) {
 	if r == nil || r.pool == nil {
 		return 0, ErrRuntimeNotConfigured
 	}
-	switch state {
-	case "cancelled", "completed", "discarded":
-	default:
-		return 0, ErrInvalidJobState
-	}
-	jobTable := pgx.Identifier{r.schema, "river_job"}.Sanitize()
-	command, err := r.pool.Exec(ctx, fmt.Sprintf("DELETE FROM %s WHERE state::text = $1", jobTable), state)
+	n, err := r.purgeRecords(ctx, state, 0)
 	if err != nil {
 		return 0, fmt.Errorf("purge %s jobs: %w", state, err)
 	}
-	return command.RowsAffected(), nil
+	return n, nil
 }
 
 func (r *Runtime) PurgeForUser(ctx context.Context, userID int64, state string) (int64, error) {
 	if r == nil || r.pool == nil || userID <= 0 {
 		return 0, ErrRuntimeNotConfigured
 	}
-	switch state {
-	case "cancelled", "completed", "discarded":
-	default:
-		return 0, ErrInvalidJobState
-	}
-	jobTable := pgx.Identifier{r.schema, "river_job"}.Sanitize()
-	command, err := r.pool.Exec(ctx, fmt.Sprintf("DELETE FROM %s WHERE state::text = $1 AND args->>'user_id' = $2", jobTable), state, fmt.Sprintf("%d", userID))
+	n, err := r.purgeRecords(ctx, state, userID)
 	if err != nil {
 		return 0, fmt.Errorf("purge %s jobs for user: %w", state, err)
 	}
-	return command.RowsAffected(), nil
+	return n, nil
 }
 
-func (r *Runtime) ListPeriodicJobs(ctx context.Context) ([]PeriodicJob, error) {
-	if r == nil || r.client == nil {
-		return nil, ErrRuntimeNotConfigured
-	}
-	rows, err := r.client.PeriodicJobList(ctx, &riverpro.PeriodicJobListOpts{Max: 1000})
+type periodicRecord struct {
+	ID          string
+	Kind        string
+	Args        string
+	Queue       string
+	Priority    int64
+	MaxAttempts int64
+	Tags        string
+	Cron        string
+	Timezone    string
+	NextRunAt   pgtype.Timestamptz
+	PausedAt    pgtype.Timestamptz
+	CreatedAt   pgtype.Timestamptz
+	UpdatedAt   pgtype.Timestamptz
+}
+
+func (r *Runtime) listPeriodicRecords(ctx context.Context) ([]periodicRecord, error) {
+	rows, err := r.pool.QueryContext(ctx, `SELECT id, kind, args, queue, priority, max_attempts, tags, cron_expression, cron_timezone, next_run_at, paused_at, created_at, updated_at FROM periodic_jobs ORDER BY id`)
 	if err != nil {
 		return nil, fmt.Errorf("list periodic jobs: %w", err)
 	}
-	result := make([]PeriodicJob, 0, len(rows))
-	for _, row := range rows {
-		job, err := periodicJobFromRiver(row)
-		if err != nil {
+	defer rows.Close()
+	items := []periodicRecord{}
+	for rows.Next() {
+		var rec periodicRecord
+		if err := rows.Scan(&rec.ID, &rec.Kind, &rec.Args, &rec.Queue, &rec.Priority, &rec.MaxAttempts, &rec.Tags, &rec.Cron, &rec.Timezone, &rec.NextRunAt, &rec.PausedAt, &rec.CreatedAt, &rec.UpdatedAt); err != nil {
 			return nil, err
 		}
-		result = append(result, job)
+		items = append(items, rec)
+	}
+	return items, rows.Err()
+}
+
+func (r *Runtime) getPeriodicRecord(ctx context.Context, id string) (periodicRecord, error) {
+	rows, err := r.pool.QueryContext(ctx, `SELECT id, kind, args, queue, priority, max_attempts, tags, cron_expression, cron_timezone, next_run_at, paused_at, created_at, updated_at FROM periodic_jobs WHERE id = ?`, id)
+	if err != nil {
+		return periodicRecord{}, err
+	}
+	defer rows.Close()
+	if !rows.Next() {
+		if err := rows.Err(); err != nil {
+			return periodicRecord{}, err
+		}
+		return periodicRecord{}, ErrJobNotFound
+	}
+	var rec periodicRecord
+	if err := rows.Scan(&rec.ID, &rec.Kind, &rec.Args, &rec.Queue, &rec.Priority, &rec.MaxAttempts, &rec.Tags, &rec.Cron, &rec.Timezone, &rec.NextRunAt, &rec.PausedAt, &rec.CreatedAt, &rec.UpdatedAt); err != nil {
+		return periodicRecord{}, err
+	}
+	return rec, nil
+}
+
+func periodicJobFromRecord(rec periodicRecord) PeriodicJob {
+	args := map[string]json.RawMessage{}
+	_ = json.Unmarshal([]byte(rec.Args), &args)
+	tags := []string{}
+	_ = json.Unmarshal([]byte(rec.Tags), &tags)
+	job := PeriodicJob{
+		ID: rec.ID, Kind: rec.Kind, Args: args, Queue: rec.Queue, Priority: int(rec.Priority),
+		MaxAttempts: int(rec.MaxAttempts), Tags: tags,
+		Schedule:  PeriodicSchedule{CronExpression: rec.Cron, CronTimezone: rec.Timezone},
+		NextRunAt: timeValue(rec.NextRunAt),
+		Paused:    rec.PausedAt.Valid,
+		CreatedAt: timeValue(rec.CreatedAt),
+		UpdatedAt: timeValue(rec.UpdatedAt),
+	}
+	if rec.PausedAt.Valid {
+		t := rec.PausedAt.Time.UTC()
+		job.PausedAt = &t
+	}
+	return job
+}
+
+func (r *Runtime) ListPeriodicJobs(ctx context.Context) ([]PeriodicJob, error) {
+	if r == nil || r.pool == nil {
+		return nil, ErrRuntimeNotConfigured
+	}
+	records, err := r.listPeriodicRecords(ctx)
+	if err != nil {
+		return nil, err
+	}
+	result := make([]PeriodicJob, 0, len(records))
+	for _, rec := range records {
+		result = append(result, periodicJobFromRecord(rec))
 	}
 	return result, nil
 }
 
 func (r *Runtime) ResetPeriodicJobs(ctx context.Context) ([]PeriodicJob, error) {
-	if r == nil || r.client == nil {
+	if r == nil || r.pool == nil {
 		return nil, ErrRuntimeNotConfigured
 	}
-
 	r.mu.Lock()
 	defer r.mu.Unlock()
-
-	for {
-		rows, err := r.client.PeriodicJobList(ctx, &riverpro.PeriodicJobListOpts{Max: 1000})
-		if err != nil {
-			return nil, fmt.Errorf("list periodic jobs for reset: %w", err)
-		}
-		if len(rows) == 0 {
-			break
-		}
-		for _, row := range rows {
-			if _, err := r.client.PeriodicJobDelete(ctx, row.ID); err != nil {
-				return nil, fmt.Errorf("delete periodic job %q during reset: %w", row.ID, err)
-			}
-		}
+	if _, err := r.pool.Exec(ctx, `DELETE FROM periodic_jobs`); err != nil {
+		return nil, fmt.Errorf("clear periodic jobs: %w", err)
 	}
-
 	templates := r.PeriodicJobCatalog()
 	result := make([]PeriodicJob, 0, len(templates))
 	for _, template := range templates {
@@ -333,194 +422,150 @@ func (r *Runtime) PeriodicJobCatalog() []PeriodicTemplate {
 }
 
 func (r *Runtime) CreatePeriodicJob(ctx context.Context, input PeriodicJobInput) (PeriodicJob, error) {
-	if r == nil || r.client == nil {
+	if r == nil || r.pool == nil {
 		return PeriodicJob{}, ErrRuntimeNotConfigured
 	}
-	args, err := newRawPeriodicJobArgs(input.Kind, input.Args)
-	if err != nil {
-		return PeriodicJob{}, err
+	if strings.TrimSpace(input.Kind) == "" {
+		return PeriodicJob{}, errors.New("periodic job kind is required")
 	}
-	row, err := r.client.PeriodicJobInsert(ctx, &riverpro.PeriodicJobInsertOpts{
-		ID: input.ID, JobArgs: args, Queue: defaultQueue(input.Queue), Priority: defaultPriority(input.Priority),
-		MaxAttempts: defaultMaxAttempts(input.MaxAttempts), Tags: append([]string(nil), input.Tags...),
-		Schedule: &riverpro.PeriodicJobSchedule{
-			CronExpression: input.Schedule.CronExpression,
-			CronTimezone:   defaultTimezone(input.Schedule.CronTimezone),
-		},
-		Paused: input.Paused,
-	})
-	if err != nil {
-		return PeriodicJob{}, fmt.Errorf("create periodic job %q: %w", input.ID, err)
-	}
-	return periodicJobFromRiver(row)
-}
-
-func (r *Runtime) UpdatePeriodicJob(ctx context.Context, id string, input PeriodicJobInput) (PeriodicJob, error) {
-	if r == nil || r.client == nil {
-		return PeriodicJob{}, ErrRuntimeNotConfigured
-	}
-	current, err := r.client.PeriodicJobGet(ctx, id)
-	if err != nil {
-		return PeriodicJob{}, err
-	}
-	args, encodedArgs, err := rawPeriodicJobArgsAndJSON(input.Kind, input.Args)
-	if err != nil {
-		return PeriodicJob{}, err
-	}
-	queue := defaultQueue(input.Queue)
-	priority := defaultPriority(input.Priority)
-	maxAttempts := defaultMaxAttempts(input.MaxAttempts)
-	tags := append([]string(nil), input.Tags...)
-	timezone := defaultTimezone(input.Schedule.CronTimezone)
-	opts := &riverpro.PeriodicJobUpdateOpts{}
-	if current.Kind != input.Kind || !jsonBytesEqual(current.Args, encodedArgs) {
-		opts.JobArgs = args
-	}
-	if current.Queue != queue {
-		opts.Queue = &queue
-	}
-	if current.Priority != priority {
-		opts.Priority = &priority
-	}
-	if current.MaxAttempts != maxAttempts {
-		opts.MaxAttempts = &maxAttempts
-	}
-	if !reflect.DeepEqual(current.Tags, tags) {
-		opts.Tags = &tags
-	}
-	currentCron := ""
-	if current.CronExpression != nil {
-		currentCron = *current.CronExpression
-	}
-	if currentCron != input.Schedule.CronExpression || current.CronTimezone != timezone {
-		opts.Schedule = &riverpro.PeriodicJobSchedule{CronExpression: input.Schedule.CronExpression, CronTimezone: timezone}
-	}
-	row := current
-	if opts.JobArgs != nil || opts.Queue != nil || opts.Priority != nil || opts.MaxAttempts != nil || opts.Tags != nil || opts.Schedule != nil {
-		row, err = r.client.PeriodicJobUpdate(ctx, id, opts)
-		if err != nil {
-			return PeriodicJob{}, fmt.Errorf("update periodic job %q: %w", id, err)
-		}
-	}
-	if input.Paused && row.PausedAt == nil {
-		row, err = r.client.PeriodicJobPause(ctx, id)
-	} else if !input.Paused && row.PausedAt != nil {
-		row, err = r.client.PeriodicJobResume(ctx, id)
-	}
-	if err != nil {
-		return PeriodicJob{}, err
-	}
-	return periodicJobFromRiver(row)
-}
-
-func (r *Runtime) DeletePeriodicJob(ctx context.Context, id string) error {
-	if r == nil || r.client == nil {
-		return ErrRuntimeNotConfigured
-	}
-	_, err := r.client.PeriodicJobDelete(ctx, id)
-	return err
-}
-
-func (r *Runtime) PausePeriodicJob(ctx context.Context, id string) (PeriodicJob, error) {
-	if r == nil || r.client == nil {
-		return PeriodicJob{}, ErrRuntimeNotConfigured
-	}
-	row, err := r.client.PeriodicJobPause(ctx, id)
-	if err != nil {
-		return PeriodicJob{}, err
-	}
-	return periodicJobFromRiver(row)
-}
-
-func (r *Runtime) ResumePeriodicJob(ctx context.Context, id string) (PeriodicJob, error) {
-	if r == nil || r.client == nil {
-		return PeriodicJob{}, ErrRuntimeNotConfigured
-	}
-	row, err := r.client.PeriodicJobResume(ctx, id)
-	if err != nil {
-		return PeriodicJob{}, err
-	}
-	return periodicJobFromRiver(row)
-}
-
-type rawPeriodicJobArgs struct {
-	kind string
-	raw  json.RawMessage
-}
-
-func (a rawPeriodicJobArgs) Kind() string                 { return a.kind }
-func (a rawPeriodicJobArgs) MarshalJSON() ([]byte, error) { return append([]byte(nil), a.raw...), nil }
-
-func newRawPeriodicJobArgs(kind string, args map[string]json.RawMessage) (rawPeriodicJobArgs, error) {
-	jobArgs, _, err := rawPeriodicJobArgsAndJSON(kind, args)
-	return jobArgs, err
-}
-
-func rawPeriodicJobArgsAndJSON(kind string, args map[string]json.RawMessage) (rawPeriodicJobArgs, []byte, error) {
-	if strings.TrimSpace(kind) == "" {
-		return rawPeriodicJobArgs{}, nil, errors.New("periodic job kind is required")
-	}
-	if args == nil {
-		args = map[string]json.RawMessage{}
-	}
-	encoded, err := json.Marshal(args)
-	if err != nil {
-		return rawPeriodicJobArgs{}, nil, fmt.Errorf("encode periodic job args: %w", err)
-	}
-	return rawPeriodicJobArgs{kind: kind, raw: encoded}, encoded, nil
-}
-
-func periodicJobFromRiver(row *prodriver.PeriodicJob) (PeriodicJob, error) {
-	if row == nil {
-		return PeriodicJob{}, errors.New("periodic job row is nil")
-	}
-	args := map[string]json.RawMessage{}
-	if len(row.Args) > 0 {
-		if err := json.Unmarshal(row.Args, &args); err != nil {
-			return PeriodicJob{}, fmt.Errorf("decode periodic job %q args: %w", row.ID, err)
-		}
-	}
-	cron := ""
-	if row.CronExpression != nil {
-		cron = *row.CronExpression
-	}
-	return PeriodicJob{
-		ID: row.ID, Kind: row.Kind, Args: args, Queue: row.Queue, Priority: row.Priority,
-		MaxAttempts: row.MaxAttempts, Tags: append([]string(nil), row.Tags...),
-		Schedule:  PeriodicSchedule{CronExpression: cron, CronTimezone: row.CronTimezone},
-		NextRunAt: row.NextRunAt.UTC(), PausedAt: utcTimePtr(row.PausedAt),
-		Paused: row.PausedAt != nil, CreatedAt: row.CreatedAt.UTC(), UpdatedAt: row.UpdatedAt.UTC(),
-	}, nil
-}
-
-type rawJobArgs struct {
-	kind string
-	raw  json.RawMessage
-}
-
-func (a rawJobArgs) Kind() string                 { return a.kind }
-func (a rawJobArgs) MarshalJSON() ([]byte, error) { return append([]byte(nil), a.raw...), nil }
-
-func (r *Runtime) Create(ctx context.Context, input CreateInput) (Job, error) {
-	if r == nil || r.client == nil {
-		return Job{}, ErrRuntimeNotConfigured
-	}
-	kind := strings.TrimSpace(input.Kind)
-	if kind != UploadCleanupSweepKind && kind != EventCleanupKind && kind != TrashCleanupSweepKind && kind != PurgeSweepKind && kind != OrphanCleanupKind {
-		return Job{}, fmt.Errorf("unsupported job kind %q", kind)
+	if strings.TrimSpace(input.ID) == "" {
+		input.ID = uuid.NewString()
 	}
 	encoded, err := json.Marshal(input.Args)
 	if err != nil {
-		return Job{}, fmt.Errorf("encode job args: %w", err)
+		return PeriodicJob{}, fmt.Errorf("encode periodic job args: %w", err)
 	}
-	result, err := r.client.Insert(ctx, rawJobArgs{kind: kind, raw: encoded}, &river.InsertOpts{
-		Queue: defaultQueue(input.Queue), Priority: defaultPriority(input.Priority),
-		MaxAttempts: defaultMaxAttempts(input.MaxAttempts), Tags: append([]string(nil), input.Tags...),
-	})
+	if input.Args == nil {
+		encoded = []byte("{}")
+	}
+	tags, _ := json.Marshal(input.Tags)
+	if tags == nil {
+		tags = []byte("[]")
+	}
+	timezone := defaultTimezone(input.Schedule.CronTimezone)
+	next, err := nextRunTime(input.Schedule.CronExpression, timezone, time.Now().UTC())
 	if err != nil {
-		return Job{}, fmt.Errorf("create job: %w", err)
+		return PeriodicJob{}, fmt.Errorf("invalid schedule: %w", err)
 	}
-	return jobFromRiver(result.Job), nil
+	var pausedAt any
+	if input.Paused {
+		pausedAt = time.Now().UTC()
+	}
+	_, err = r.pool.Exec(ctx, `INSERT INTO periodic_jobs (id, kind, args, queue, priority, max_attempts, tags, cron_expression, cron_timezone, next_run_at, paused_at)
+		VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+		input.ID, input.Kind, string(encoded), defaultQueue(input.Queue), defaultPriority(input.Priority),
+		defaultMaxAttempts(input.MaxAttempts), string(tags), input.Schedule.CronExpression, timezone, next, pausedAt)
+	if err != nil {
+		return PeriodicJob{}, fmt.Errorf("create periodic job %q: %w", input.ID, err)
+	}
+	rec, err := r.getPeriodicRecord(ctx, input.ID)
+	if err != nil {
+		return PeriodicJob{}, err
+	}
+	r.poke()
+	return periodicJobFromRecord(rec), nil
+}
+
+func (r *Runtime) UpdatePeriodicJob(ctx context.Context, id string, input PeriodicJobInput) (PeriodicJob, error) {
+	if r == nil || r.pool == nil {
+		return PeriodicJob{}, ErrRuntimeNotConfigured
+	}
+	current, err := r.getPeriodicRecord(ctx, id)
+	if err != nil {
+		return PeriodicJob{}, err
+	}
+	if strings.TrimSpace(input.Kind) == "" {
+		return PeriodicJob{}, errors.New("periodic job kind is required")
+	}
+	encoded, err := json.Marshal(input.Args)
+	if err != nil {
+		return PeriodicJob{}, fmt.Errorf("encode periodic job args: %w", err)
+	}
+	if input.Args == nil {
+		encoded = []byte("{}")
+	}
+	tags, _ := json.Marshal(input.Tags)
+	if tags == nil {
+		tags = []byte("[]")
+	}
+	timezone := defaultTimezone(input.Schedule.CronTimezone)
+	next, err := nextRunTime(input.Schedule.CronExpression, timezone, time.Now().UTC())
+	if err != nil {
+		return PeriodicJob{}, fmt.Errorf("invalid schedule: %w", err)
+	}
+	var pausedAt any
+	if input.Paused {
+		if current.PausedAt.Valid {
+			pausedAt = current.PausedAt.Time
+		} else {
+			pausedAt = time.Now().UTC()
+		}
+	}
+	if _, err := r.pool.Exec(ctx, `UPDATE periodic_jobs SET kind = ?, args = ?, queue = ?, priority = ?, max_attempts = ?, tags = ?,
+		cron_expression = ?, cron_timezone = ?, next_run_at = ?, paused_at = ?, updated_at = td_now() WHERE id = ?`,
+		input.Kind, string(encoded), defaultQueue(input.Queue), defaultPriority(input.Priority), defaultMaxAttempts(input.MaxAttempts),
+		string(tags), input.Schedule.CronExpression, timezone, next, pausedAt, id); err != nil {
+		return PeriodicJob{}, fmt.Errorf("update periodic job %q: %w", id, err)
+	}
+	rec, err := r.getPeriodicRecord(ctx, id)
+	if err != nil {
+		return PeriodicJob{}, err
+	}
+	return periodicJobFromRecord(rec), nil
+}
+
+func (r *Runtime) DeletePeriodicJob(ctx context.Context, id string) error {
+	if r == nil || r.pool == nil {
+		return ErrRuntimeNotConfigured
+	}
+	result, err := r.pool.Exec(ctx, `DELETE FROM periodic_jobs WHERE id = ?`, id)
+	if err != nil {
+		return err
+	}
+	if n, _ := result.RowsAffected(); n == 0 {
+		return ErrJobNotFound
+	}
+	return nil
+}
+
+func (r *Runtime) PausePeriodicJob(ctx context.Context, id string) (PeriodicJob, error) {
+	if r == nil || r.pool == nil {
+		return PeriodicJob{}, ErrRuntimeNotConfigured
+	}
+	result, err := r.pool.Exec(ctx, `UPDATE periodic_jobs SET paused_at = COALESCE(paused_at, td_now()), updated_at = td_now() WHERE id = ?`, id)
+	if err != nil {
+		return PeriodicJob{}, err
+	}
+	if n, _ := result.RowsAffected(); n == 0 {
+		return PeriodicJob{}, ErrJobNotFound
+	}
+	rec, err := r.getPeriodicRecord(ctx, id)
+	if err != nil {
+		return PeriodicJob{}, err
+	}
+	return periodicJobFromRecord(rec), nil
+}
+
+func (r *Runtime) ResumePeriodicJob(ctx context.Context, id string) (PeriodicJob, error) {
+	if r == nil || r.pool == nil {
+		return PeriodicJob{}, ErrRuntimeNotConfigured
+	}
+	current, err := r.getPeriodicRecord(ctx, id)
+	if err != nil {
+		return PeriodicJob{}, err
+	}
+	next, nextErr := nextRunTime(current.Cron, current.Timezone, time.Now().UTC())
+	if nextErr != nil {
+		return PeriodicJob{}, fmt.Errorf("invalid schedule: %w", nextErr)
+	}
+	if _, err := r.pool.Exec(ctx, `UPDATE periodic_jobs SET paused_at = NULL, next_run_at = ?, updated_at = td_now() WHERE id = ?`, next, id); err != nil {
+		return PeriodicJob{}, err
+	}
+	rec, err := r.getPeriodicRecord(ctx, id)
+	if err != nil {
+		return PeriodicJob{}, err
+	}
+	return periodicJobFromRecord(rec), nil
 }
 
 func rawArgs(value any) map[string]json.RawMessage {
@@ -532,21 +577,21 @@ func rawArgs(value any) map[string]json.RawMessage {
 
 func defaultQueue(value string) string {
 	if strings.TrimSpace(value) == "" {
-		return river.QueueDefault
+		return "default"
 	}
 	return value
 }
 
 func defaultPriority(value int) int {
 	if value <= 0 {
-		return river.PriorityDefault
+		return 1
 	}
 	return value
 }
 
 func defaultMaxAttempts(value int) int {
 	if value <= 0 {
-		return river.MaxAttemptsDefault
+		return 25
 	}
 	return value
 }
@@ -558,18 +603,42 @@ func defaultTimezone(value string) string {
 	return value
 }
 
-func utcTimePtr(value *time.Time) *time.Time {
-	if value == nil {
-		return nil
+func (r *Runtime) Create(ctx context.Context, input CreateInput) (Job, error) {
+	if r == nil || r.pool == nil {
+		return Job{}, ErrRuntimeNotConfigured
 	}
-	result := value.UTC()
-	return &result
+	kind := strings.TrimSpace(input.Kind)
+	if kind != UploadCleanupSweepKind && kind != EventCleanupKind && kind != TrashCleanupSweepKind && kind != PurgeSweepKind && kind != OrphanCleanupKind {
+		return Job{}, fmt.Errorf("unsupported job kind %q", kind)
+	}
+	if input.Args == nil {
+		input.Args = map[string]json.RawMessage{}
+	}
+	encoded, err := json.Marshal(input.Args)
+	if err != nil {
+		return Job{}, fmt.Errorf("encode job args: %w", err)
+	}
+	rec, err := r.insertRawJob(ctx, kind, encoded, InsertOpts{Queue: input.Queue, Priority: input.Priority, MaxAttempts: input.MaxAttempts, Tags: input.Tags})
+	if err != nil {
+		return Job{}, fmt.Errorf("create job: %w", err)
+	}
+	return jobFromRecord(rec), nil
 }
 
-func jsonBytesEqual(left, right []byte) bool {
-	var leftValue, rightValue any
-	if json.Unmarshal(left, &leftValue) != nil || json.Unmarshal(right, &rightValue) != nil {
-		return string(left) == string(right)
+// insertRawJob inserts pre-encoded args (used by the generic Create API).
+func (r *Runtime) insertRawJob(ctx context.Context, kind string, encoded []byte, opts InsertOpts) (jobRecord, error) {
+	tags, _ := json.Marshal(opts.Tags)
+	if tags == nil {
+		tags = []byte("[]")
 	}
-	return reflect.DeepEqual(leftValue, rightValue)
+	row := r.pool.Writer().QueryRowContext(ctx, `INSERT INTO jobs (kind, queue, state, args, priority, max_attempts, tags)
+		VALUES (?, ?, 'available', ?, ?, ?, ?) RETURNING id`, kind, defaultQueue(opts.Queue), string(encoded), defaultPriority(opts.Priority), defaultMaxAttempts(opts.MaxAttempts), string(tags))
+	var id int64
+	if err := row.Scan(&id); err != nil {
+		return jobRecord{}, fmt.Errorf("insert job: %w", err)
+	}
+	r.poke()
+	return r.getRecord(ctx, id)
 }
+
+var _ = sql.ErrNoRows

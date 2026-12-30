@@ -7,15 +7,13 @@ import (
 	"encoding/hex"
 	"errors"
 	"fmt"
+	tddb "github.com/tgdrive/teldrive/v2/internal/database"
 	"strings"
 	"time"
 
 	"github.com/google/uuid"
-	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgconn"
 	"github.com/jackc/pgx/v5/pgtype"
-	"github.com/jackc/pgx/v5/pgxpool"
-
 	"github.com/tgdrive/teldrive/v2/internal/db/sqlcgen"
 	"github.com/tgdrive/teldrive/v2/internal/dbtypes"
 	"github.com/tgdrive/teldrive/v2/internal/treehash"
@@ -48,7 +46,7 @@ type CatalogCacheInvalidator interface {
 }
 
 type Service struct {
-	pool               *pgxpool.Pool
+	pool               *tddb.Pool
 	queries            *sqlcgen.Queries
 	now                func() time.Time
 	sessionTTL         time.Duration
@@ -56,7 +54,7 @@ type Service struct {
 	catalogInvalidator CatalogCacheInvalidator
 }
 
-func NewService(pool *pgxpool.Pool, sessionTTLs ...time.Duration) *Service {
+func NewService(pool *tddb.Pool, sessionTTLs ...time.Duration) *Service {
 	sessionTTL := defaultSessionTTL
 	if len(sessionTTLs) > 0 && sessionTTLs[0] > 0 {
 		sessionTTL = sessionTTLs[0]
@@ -122,7 +120,7 @@ func (s *Service) Create(ctx context.Context, in CreateInput) (*sqlcgen.UploadSe
 			FolderID: dbtypes.UUID(*in.ParentID),
 			UserID:   in.UserID,
 		}); err != nil {
-			if errors.Is(err, pgx.ErrNoRows) {
+			if errors.Is(err, tddb.ErrNoRows) {
 				return nil, ErrInvalidParent
 			}
 			return nil, fmt.Errorf("get upload parent: %w", err)
@@ -165,7 +163,7 @@ func (s *Service) Get(ctx context.Context, userID int64, uploadID uuid.UUID) (*s
 		UploadID: dbtypes.UUID(uploadID),
 		UserID:   userID,
 	})
-	if errors.Is(err, pgx.ErrNoRows) {
+	if errors.Is(err, tddb.ErrNoRows) {
 		return nil, ErrNotFound
 	}
 	if err != nil {
@@ -179,7 +177,7 @@ func (s *Service) GetAnyOwner(ctx context.Context, uploadID uuid.UUID) (*sqlcgen
 		return nil, ErrInvalidInput
 	}
 	session, err := s.queries.GetUploadSessionAnyOwner(ctx, dbtypes.UUID(uploadID))
-	if errors.Is(err, pgx.ErrNoRows) {
+	if errors.Is(err, tddb.ErrNoRows) {
 		return nil, ErrNotFound
 	}
 	if err != nil {
@@ -198,9 +196,9 @@ func (s *Service) GetPart(ctx context.Context, userID int64, uploadID uuid.UUID,
 	}
 	part, err := s.queries.GetUploadPart(ctx, sqlcgen.GetUploadPartParams{
 		UploadID: dbtypes.UUID(uploadID),
-		PartNo:   partNo,
+		PartNo:   int64(partNo),
 	})
-	if errors.Is(err, pgx.ErrNoRows) {
+	if errors.Is(err, tddb.ErrNoRows) {
 		return nil, ErrNotFound
 	}
 	if err != nil {
@@ -252,7 +250,7 @@ func (s *Service) ClaimPart(ctx context.Context, in ClaimPartInput) (*ClaimPartR
 		UserID:    in.UserID,
 		ChannelID: in.ChannelID,
 	}); err != nil {
-		if errors.Is(err, pgx.ErrNoRows) {
+		if errors.Is(err, tddb.ErrNoRows) {
 			return nil, ErrInvalidChannel
 		}
 		return nil, fmt.Errorf("get upload channel: %w", err)
@@ -260,7 +258,7 @@ func (s *Service) ClaimPart(ctx context.Context, in ClaimPartInput) (*ClaimPartR
 
 	existing, err := s.queries.GetUploadPart(ctx, sqlcgen.GetUploadPartParams{
 		UploadID: dbtypes.UUID(in.UploadID),
-		PartNo:   in.PartNo,
+		PartNo:   int64(in.PartNo),
 	})
 	if err == nil && existing.State == sqlcgen.UploadPartStateStored {
 		if existing.PlainSize == in.PlainSize && (in.Checksum == nil || optionalTextEqual(existing.Checksum, in.Checksum)) {
@@ -268,21 +266,21 @@ func (s *Service) ClaimPart(ctx context.Context, in ClaimPartInput) (*ClaimPartR
 		}
 		return nil, ErrPartConflict
 	}
-	if err != nil && !errors.Is(err, pgx.ErrNoRows) {
+	if err != nil && !errors.Is(err, tddb.ErrNoRows) {
 		return nil, fmt.Errorf("get upload part: %w", err)
 	}
 
 	leaseToken := uuid.New()
 	part, err := s.queries.ClaimUploadPart(ctx, sqlcgen.ClaimUploadPartParams{
 		UploadID:       dbtypes.UUID(in.UploadID),
-		PartNo:         in.PartNo,
+		PartNo:         int64(in.PartNo),
 		ChannelID:      in.ChannelID,
 		PlainSize:      in.PlainSize,
 		Checksum:       dbtypes.OptionalText(in.Checksum),
 		LeaseToken:     dbtypes.UUID(leaseToken),
 		LeaseExpiresAt: dbtypes.Time(s.now().UTC().Add(s.leaseTTL)),
 	})
-	if errors.Is(err, pgx.ErrNoRows) {
+	if errors.Is(err, tddb.ErrNoRows) {
 		return nil, ErrPartBusy
 	}
 	if err != nil {
@@ -315,7 +313,7 @@ func (s *Service) RenewPart(ctx context.Context, in RenewPartInput) error {
 	updated, err := s.queries.RenewUploadPartLease(ctx, sqlcgen.RenewUploadPartLeaseParams{
 		LeaseExpiresAt: dbtypes.Time(s.now().UTC().Add(s.leaseTTL)),
 		UploadID:       dbtypes.UUID(in.UploadID),
-		PartNo:         in.PartNo,
+		PartNo:         int64(in.PartNo),
 		LeaseToken:     dbtypes.UUID(in.LeaseToken),
 	})
 	if err != nil {
@@ -349,10 +347,10 @@ func (s *Service) StorePart(ctx context.Context, in StorePartInput) (*sqlcgen.Up
 		Salt:        dbtypes.OptionalText(in.Salt),
 		BlockHashes: append([]byte(nil), in.BlockHashes...),
 		UploadID:    dbtypes.UUID(in.UploadID),
-		PartNo:      in.PartNo,
+		PartNo:      int64(in.PartNo),
 		LeaseToken:  dbtypes.UUID(in.LeaseToken),
 	})
-	if errors.Is(err, pgx.ErrNoRows) {
+	if errors.Is(err, tddb.ErrNoRows) {
 		return nil, ErrLeaseLost
 	}
 	if err != nil {
@@ -377,10 +375,10 @@ func (s *Service) FailPart(ctx context.Context, in FailPartInput) (*sqlcgen.Uplo
 	part, err := s.queries.MarkUploadPartFailed(ctx, sqlcgen.MarkUploadPartFailedParams{
 		ErrorCode:  dbtypes.Text(strings.TrimSpace(in.ErrorCode)),
 		UploadID:   dbtypes.UUID(in.UploadID),
-		PartNo:     in.PartNo,
+		PartNo:     int64(in.PartNo),
 		LeaseToken: dbtypes.UUID(in.LeaseToken),
 	})
-	if errors.Is(err, pgx.ErrNoRows) {
+	if errors.Is(err, tddb.ErrNoRows) {
 		return nil, ErrLeaseLost
 	}
 	if err != nil {
@@ -393,18 +391,18 @@ func (s *Service) Complete(ctx context.Context, userID int64, uploadID uuid.UUID
 	if userID <= 0 {
 		return nil, ErrInvalidInput
 	}
-	tx, err := s.pool.BeginTx(ctx, pgx.TxOptions{})
+	tx, err := s.pool.BeginTx(ctx, tddb.TxOptions{})
 	if err != nil {
 		return nil, fmt.Errorf("begin upload completion: %w", err)
 	}
 	defer tx.Rollback(ctx)
-	q := s.queries.WithTx(tx)
+	q := sqlcgen.New(tx)
 
 	session, err := q.LockUploadSessionForCompletion(ctx, sqlcgen.LockUploadSessionForCompletionParams{
 		UploadID: dbtypes.UUID(uploadID),
 		UserID:   userID,
 	})
-	if errors.Is(err, pgx.ErrNoRows) {
+	if errors.Is(err, tddb.ErrNoRows) {
 		return nil, ErrNotFound
 	}
 	if err != nil {
@@ -527,7 +525,7 @@ func (s *Service) Complete(ctx context.Context, userID int64, uploadID uuid.UUID
 	return file, nil
 }
 
-func prepareConflictPolicy(ctx context.Context, tx pgx.Tx, session *sqlcgen.UploadSession) (*uuid.UUID, error) {
+func prepareConflictPolicy(ctx context.Context, tx *tddb.Tx, session *sqlcgen.UploadSession) (*uuid.UUID, error) {
 	if session == nil {
 		return nil, ErrInvalidInput
 	}
@@ -540,7 +538,7 @@ func prepareConflictPolicy(ctx context.Context, tx pgx.Tx, session *sqlcgen.Uplo
 		UserID: session.UserID, ParentID: session.ParentID, Name: session.Name,
 	})
 	hasConflict := err == nil
-	if err != nil && !errors.Is(err, pgx.ErrNoRows) {
+	if err != nil && !errors.Is(err, tddb.ErrNoRows) {
 		return nil, fmt.Errorf("check upload destination conflict: %w", err)
 	}
 
@@ -663,7 +661,7 @@ func (s *Service) Abort(ctx context.Context, userID int64, uploadID uuid.UUID) (
 		UploadID: dbtypes.UUID(uploadID),
 		UserID:   userID,
 	})
-	if errors.Is(err, pgx.ErrNoRows) {
+	if errors.Is(err, tddb.ErrNoRows) {
 		return nil, ErrInvalidState
 	}
 	if err != nil {
@@ -699,7 +697,7 @@ func validatePartShape(session *sqlcgen.UploadSession, partNo int32, plainSize i
 	return nil
 }
 
-func validateStoredParts(ctx context.Context, tx pgx.Tx, session *sqlcgen.UploadSession) (int64, error) {
+func validateStoredParts(ctx context.Context, tx *tddb.Tx, session *sqlcgen.UploadSession) (int64, error) {
 	queries := sqlcgen.New(tx)
 	summary, err := queries.GetAllUploadPartSummary(ctx, session.ID)
 	if err != nil {
@@ -707,10 +705,10 @@ func validateStoredParts(ctx context.Context, tx pgx.Tx, session *sqlcgen.Upload
 	}
 	if session.ExpectedSize >= 0 {
 		expected := expectedPartCount(session.ExpectedSize, session.PartSize)
-		if summary.TotalParts != expected || summary.StoredParts != expected || summary.StoredPlainSize != session.ExpectedSize {
+		if summary.TotalParts != expected || summary.StoredParts != expected || dbtypes.Int64(summary.StoredPlainSize) != session.ExpectedSize {
 			return 0, ErrIncomplete
 		}
-		if expected > 0 && (summary.MinPartNo != 1 || int64(summary.MaxPartNo) != expected) {
+		if expected > 0 && (dbtypes.Int64(summary.MinPartNo) != 1 || dbtypes.Int64(summary.MaxPartNo) != expected) {
 			return 0, ErrIncomplete
 		}
 		return session.ExpectedSize, nil
@@ -718,7 +716,7 @@ func validateStoredParts(ctx context.Context, tx pgx.Tx, session *sqlcgen.Upload
 	if summary.TotalParts != summary.StoredParts {
 		return 0, ErrIncomplete
 	}
-	if summary.StoredParts > 0 && (summary.MinPartNo != 1 || int64(summary.MaxPartNo) != summary.StoredParts) {
+	if summary.StoredParts > 0 && (dbtypes.Int64(summary.MinPartNo) != 1 || dbtypes.Int64(summary.MaxPartNo) != summary.StoredParts) {
 		return 0, ErrIncomplete
 	}
 	invalidParts, err := queries.CountInvalidOpenEndedUploadParts(ctx, sqlcgen.CountInvalidOpenEndedUploadPartsParams{
@@ -731,7 +729,7 @@ func validateStoredParts(ctx context.Context, tx pgx.Tx, session *sqlcgen.Upload
 	if invalidParts != 0 {
 		return 0, ErrIncomplete
 	}
-	return summary.StoredPlainSize, nil
+	return dbtypes.Int64(summary.StoredPlainSize), nil
 }
 
 func expectedPartCount(size, partSize int64) int64 {

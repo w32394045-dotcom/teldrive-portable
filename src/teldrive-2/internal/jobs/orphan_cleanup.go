@@ -4,17 +4,14 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	tddb "github.com/tgdrive/teldrive/v2/internal/database"
+	"github.com/tgdrive/teldrive/v2/internal/db/sqlcgen"
+	"github.com/tgdrive/teldrive/v2/internal/dbtypes"
+	"github.com/tgdrive/teldrive/v2/internal/telegramstore"
 	"log/slog"
 	"slices"
 	"strings"
 	"time"
-
-	"github.com/jackc/pgx/v5/pgxpool"
-	"github.com/riverqueue/river"
-
-	"github.com/tgdrive/teldrive/v2/internal/db/sqlcgen"
-	"github.com/tgdrive/teldrive/v2/internal/dbtypes"
-	"github.com/tgdrive/teldrive/v2/internal/telegramstore"
 )
 
 const OrphanCleanupKind = "teldrive_cleanup_orphaned_telegram_parts"
@@ -27,8 +24,8 @@ const maxOrphanOutputBytes = 16 << 20
 type OrphanCleanupArgs struct{}
 
 func (OrphanCleanupArgs) Kind() string { return OrphanCleanupKind }
-func (OrphanCleanupArgs) InsertOpts() river.InsertOpts {
-	return river.InsertOpts{Queue: CleanupQueue, MaxAttempts: 3, Priority: 3}
+func (OrphanCleanupArgs) InsertOpts() InsertOpts {
+	return InsertOpts{Queue: CleanupQueue, MaxAttempts: 3, Priority: 3}
 }
 
 // OrphanCleanupOutput is recorded as the River job output when the sweep
@@ -117,22 +114,22 @@ func limitBrokenFilesSize(output OrphanCleanupOutput, maxBytes int) OrphanCleanu
 }
 
 type OrphanedTelegramPartsCleanupWorker struct {
-	river.WorkerDefaults[OrphanCleanupArgs]
+	WorkerDefaults[OrphanCleanupArgs]
 	queries    *sqlcgen.Queries
 	lister     telegramstore.DocumentMessageLister
 	storage    telegramstore.Storage
 	minimumAge time.Duration
 }
 
-func NewOrphanedTelegramPartsCleanupWorker(pool *pgxpool.Pool, storage telegramstore.Storage, lister telegramstore.DocumentMessageLister, minimumAge time.Duration) *OrphanedTelegramPartsCleanupWorker {
+func NewOrphanedTelegramPartsCleanupWorker(pool *tddb.Pool, storage telegramstore.Storage, lister telegramstore.DocumentMessageLister, minimumAge time.Duration) *OrphanedTelegramPartsCleanupWorker {
 	return &OrphanedTelegramPartsCleanupWorker{queries: sqlcgen.New(pool), storage: storage, lister: lister, minimumAge: minimumAge}
 }
 
-func (w *OrphanedTelegramPartsCleanupWorker) Timeout(*river.Job[OrphanCleanupArgs]) time.Duration {
+func (w *OrphanedTelegramPartsCleanupWorker) Timeout(*Task[OrphanCleanupArgs]) time.Duration {
 	return 4 * time.Hour
 }
 
-func (w *OrphanedTelegramPartsCleanupWorker) Work(ctx context.Context, job *river.Job[OrphanCleanupArgs]) error {
+func (w *OrphanedTelegramPartsCleanupWorker) Work(ctx context.Context, job *Task[OrphanCleanupArgs]) error {
 	channels, err := w.queries.ListChannelsForOrphanCleanup(ctx)
 	if err != nil {
 		return fmt.Errorf("list channels for orphan cleanup: %w", err)
@@ -217,7 +214,7 @@ func (w *OrphanedTelegramPartsCleanupWorker) Work(ctx context.Context, job *rive
 			"broken", brokenTotal)
 	}
 	if job.JobRow != nil {
-		return river.RecordOutput(ctx, output)
+		return recordOutput(ctx, output)
 	}
 	return nil
 }

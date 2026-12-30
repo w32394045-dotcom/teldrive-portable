@@ -5,19 +5,16 @@ import (
 	"context"
 	"crypto/sha256"
 	"encoding/binary"
-	"encoding/json"
 	"errors"
 	"fmt"
+	tddb "github.com/tgdrive/teldrive/v2/internal/database"
 	"maps"
 	"slices"
 	"strings"
 	"time"
 
 	"github.com/google/uuid"
-	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgtype"
-	"github.com/jackc/pgx/v5/pgxpool"
-
 	"github.com/tgdrive/teldrive/v2/internal/catalog"
 	"github.com/tgdrive/teldrive/v2/internal/channels"
 	"github.com/tgdrive/teldrive/v2/internal/db/sqlcgen"
@@ -32,7 +29,7 @@ var (
 )
 
 type Service struct {
-	pool     *pgxpool.Pool
+	pool     *tddb.Pool
 	queries  *sqlcgen.Queries
 	catalog  *catalog.Service
 	channels *channels.Service
@@ -74,7 +71,7 @@ type copiedFileRecord struct {
 
 type copiedFilePartRecord struct {
 	FileID      uuid.UUID `json:"file_id"`
-	PartNo      int32     `json:"part_no"`
+	PartNo      int64     `json:"part_no"`
 	ChannelID   int64     `json:"channel_id"`
 	MessageID   int64     `json:"message_id"`
 	PlainSize   *int64    `json:"plain_size"`
@@ -84,7 +81,7 @@ type copiedFilePartRecord struct {
 	BlockHashes []byte    `json:"block_hashes"`
 }
 
-func NewService(pool *pgxpool.Pool, catalogService *catalog.Service, channelService *channels.Service, storage telegramstore.Storage) (*Service, error) {
+func NewService(pool *tddb.Pool, catalogService *catalog.Service, channelService *channels.Service, storage telegramstore.Storage) (*Service, error) {
 	if pool == nil || catalogService == nil || channelService == nil || storage == nil {
 		return nil, ErrInvalidInput
 	}
@@ -194,7 +191,7 @@ func (s *Service) Copy(ctx context.Context, in CopyInput) (*sqlcgen.File, error)
 		return nil, err
 	}
 	defer tx.Rollback(ctx)
-	queries := s.queries.WithTx(tx)
+	queries := sqlcgen.New(tx)
 	if err := queries.AcquireAdvisoryTransactionLock(ctx, copyDestinationLockID(in.UserID, in.ParentID)); err != nil {
 		compensate()
 		return nil, fmt.Errorf("lock copy destination: %w", err)
@@ -202,7 +199,7 @@ func (s *Service) Copy(ctx context.Context, in CopyInput) (*sqlcgen.File, error)
 	conflict, conflictErr := queries.LockUploadDestinationConflict(ctx, sqlcgen.LockUploadDestinationConflictParams{
 		UserID: in.UserID, ParentID: dbtypes.OptionalUUID(in.ParentID), Name: rootName,
 	})
-	if conflictErr != nil && !errors.Is(conflictErr, pgx.ErrNoRows) {
+	if conflictErr != nil && !errors.Is(conflictErr, tddb.ErrNoRows) {
 		compensate()
 		return nil, fmt.Errorf("check copy destination conflict: %w", conflictErr)
 	}
@@ -283,34 +280,34 @@ func (s *Service) Copy(ctx context.Context, in CopyInput) (*sqlcgen.File, error)
 			})
 		}
 	}
-	encodedFiles, err := json.Marshal(fileRecords)
-	if err != nil {
-		compensate()
-		return nil, fmt.Errorf("encode copied files: %w", err)
-	}
-	insertedFiles, err := queries.InsertCopiedFiles(ctx, encodedFiles)
-	if err != nil {
-		compensate()
-		return nil, fmt.Errorf("insert copied catalog rows: %w", err)
+	insertedFiles := make([]*sqlcgen.File, 0, len(fileRecords))
+	for _, record := range fileRecords {
+		row, insertErr := queries.InsertCopiedFile(ctx, sqlcgen.InsertCopiedFileParams{
+			ID: dbtypes.UUID(record.ID), UserID: record.UserID, ParentID: dbtypes.OptionalUUID(record.ParentID),
+			Name: record.Name, Kind: dbtypes.FileKind(record.Kind), MimeType: dbtypes.OptionalText(record.MIMEType),
+			Size: dbtypes.OptionalInt8(record.Size), HashAlgorithm: dbtypes.OptionalText(record.HashAlgorithm),
+			HashValue: dbtypes.OptionalText(record.HashValue), Encryption: record.Encryption,
+			EncryptionKeyVersion: dbtypes.OptionalInt4(record.EncryptionKeyVersion), ModTime: dbtypes.Time(record.ModTime),
+		})
+		if insertErr != nil {
+			compensate()
+			return nil, fmt.Errorf("insert copied catalog row: %w", insertErr)
+		}
+		insertedFiles = append(insertedFiles, row)
 	}
 	if len(insertedFiles) != len(fileRecords) {
 		compensate()
 		return nil, ErrNotFound
 	}
-	if len(partRecords) > 0 {
-		encodedParts, err := json.Marshal(partRecords)
-		if err != nil {
+	for _, record := range partRecords {
+		if err := queries.InsertCopiedFilePart(ctx, sqlcgen.InsertCopiedFilePartParams{
+			FileID: dbtypes.UUID(record.FileID), PartNo: record.PartNo, ChannelID: record.ChannelID,
+			MessageID: record.MessageID, PlainSize: dbtypes.OptionalInt8(record.PlainSize),
+			StoredSize: dbtypes.OptionalInt8(record.StoredSize), Checksum: dbtypes.OptionalText(record.Checksum),
+			Salt: dbtypes.OptionalText(record.Salt), BlockHashes: record.BlockHashes,
+		}); err != nil {
 			compensate()
-			return nil, fmt.Errorf("encode copied file parts: %w", err)
-		}
-		insertedParts, err := queries.InsertCopiedFileParts(ctx, encodedParts)
-		if err != nil {
-			compensate()
-			return nil, fmt.Errorf("insert copied file parts: %w", err)
-		}
-		if insertedParts != int64(len(partRecords)) {
-			compensate()
-			return nil, ErrNotFound
+			return nil, fmt.Errorf("insert copied file part: %w", err)
 		}
 	}
 	if err := tx.Commit(ctx); err != nil {
@@ -414,7 +411,7 @@ func (s *Service) QueuePurge(ctx context.Context, userID int64, fileID uuid.UUID
 	if len(files) == 0 {
 		if _, err := s.queries.GetFileForUser(ctx, sqlcgen.GetFileForUserParams{
 			FileID: dbtypes.UUID(fileID), UserID: userID,
-		}); errors.Is(err, pgx.ErrNoRows) {
+		}); errors.Is(err, tddb.ErrNoRows) {
 			return ErrNotFound
 		} else if err != nil {
 			return fmt.Errorf("load purge root: %w", err)
@@ -460,11 +457,6 @@ func (s *Service) PurgeMany(ctx context.Context, userID int64, rootIDs []uuid.UU
 	defer conn.Release()
 	lockQueries := sqlcgen.New(conn)
 	lockedRoots := make([]uuid.UUID, 0, len(uniqueRoots))
-	defer func() {
-		unlockCtx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
-		defer cancel()
-		_, _ = conn.Exec(unlockCtx, "SELECT pg_advisory_unlock_all()")
-	}()
 	rootByLockID := make(map[int64]uuid.UUID, len(uniqueRoots))
 	lockIDs := make([]int64, 0, len(uniqueRoots))
 	for _, rootID := range uniqueRoots {
@@ -472,6 +464,11 @@ func (s *Service) PurgeMany(ctx context.Context, userID int64, rootIDs []uuid.UU
 		rootByLockID[lockID] = rootID
 		lockIDs = append(lockIDs, lockID)
 	}
+	defer func() {
+		unlockCtx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+		defer cancel()
+		lockQueries.ReleaseAdvisoryLocks(unlockCtx, lockIDs)
+	}()
 	locks, err := lockQueries.TryAdvisoryLocks(ctx, lockIDs)
 	if err != nil {
 		return fmt.Errorf("acquire purge advisory locks: %w", err)
@@ -504,14 +501,14 @@ func (s *Service) PurgeMany(ctx context.Context, userID int64, rootIDs []uuid.UU
 		}
 		node := treeNode{File: sqlcgen.File{
 			ID: row.ID, UserID: row.UserID, ParentID: row.ParentID, Name: row.Name,
-			Kind: row.Kind, MimeType: row.MimeType,
+			Kind: dbtypes.FileKind(row.Kind), MimeType: row.MimeType,
 			Size: row.Size, HashAlgorithm: row.HashAlgorithm, HashValue: row.HashValue,
 			Encryption: row.Encryption, EncryptionKeyVersion: row.EncryptionKeyVersion,
-			Status: row.Status, ModTime: row.ModTime, Generation: row.Generation,
+			Status: dbtypes.FileStatus(row.Status), ModTime: row.ModTime, Generation: row.Generation,
 			CreatedAt: row.CreatedAt, UpdatedAt: row.UpdatedAt, DeletedAt: row.DeletedAt,
-		}, Depth: row.Depth}
+		}, Depth: int32(row.Depth)}
 		if _, isRoot := rootSet[id]; isRoot {
-			foundRoots[id] = row.Status
+			foundRoots[id] = dbtypes.FileStatus(row.Status)
 		}
 		if existing, exists := nodesByID[id]; !exists || node.Depth > existing.Depth {
 			nodesByID[id] = node
@@ -560,7 +557,7 @@ func (s *Service) PurgeMany(ctx context.Context, userID int64, rootIDs []uuid.UU
 		return err
 	}
 	defer tx.Rollback(ctx)
-	queries := s.queries.WithTx(tx)
+	queries := sqlcgen.New(tx)
 	if err := queries.DeleteFilePartsByFileIDs(ctx, fileIDs); err != nil {
 		return fmt.Errorf("delete purge parts: %w", err)
 	}
@@ -612,12 +609,12 @@ func (s *Service) loadTree(ctx context.Context, userID int64, rootID uuid.UUID) 
 	for _, row := range rows {
 		out = append(out, treeNode{File: sqlcgen.File{
 			ID: row.ID, UserID: row.UserID, ParentID: row.ParentID, Name: row.Name,
-			Kind: row.Kind, MimeType: row.MimeType,
+			Kind: dbtypes.FileKind(row.Kind), MimeType: row.MimeType,
 			Size: row.Size, HashAlgorithm: row.HashAlgorithm, HashValue: row.HashValue,
 			Encryption: row.Encryption, EncryptionKeyVersion: row.EncryptionKeyVersion,
-			Status: row.Status, ModTime: row.ModTime, Generation: row.Generation,
+			Status: dbtypes.FileStatus(row.Status), ModTime: row.ModTime, Generation: row.Generation,
 			CreatedAt: row.CreatedAt, UpdatedAt: row.UpdatedAt, DeletedAt: row.DeletedAt,
-		}, Depth: row.Depth})
+		}, Depth: int32(row.Depth)})
 	}
 	return out, nil
 }

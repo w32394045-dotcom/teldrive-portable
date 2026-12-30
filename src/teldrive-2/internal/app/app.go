@@ -17,8 +17,6 @@ import (
 	"github.com/go-chi/chi/v5"
 	"github.com/go-chi/chi/v5/middleware"
 	"github.com/google/uuid"
-	"github.com/jackc/pgx/v5/pgxpool"
-
 	api "github.com/tgdrive/teldrive/v2/internal/api"
 	"github.com/tgdrive/teldrive/v2/internal/authn"
 	"github.com/tgdrive/teldrive/v2/internal/backup"
@@ -27,7 +25,8 @@ import (
 	"github.com/tgdrive/teldrive/v2/internal/catalog"
 	"github.com/tgdrive/teldrive/v2/internal/channels"
 	"github.com/tgdrive/teldrive/v2/internal/config"
-	"github.com/tgdrive/teldrive/v2/internal/database"
+	tddb "github.com/tgdrive/teldrive/v2/internal/database"
+	"github.com/tgdrive/teldrive/v2/internal/datadir"
 	"github.com/tgdrive/teldrive/v2/internal/db/sqlcgen"
 	"github.com/tgdrive/teldrive/v2/internal/desktop"
 	userevents "github.com/tgdrive/teldrive/v2/internal/events"
@@ -35,7 +34,6 @@ import (
 	"github.com/tgdrive/teldrive/v2/internal/health"
 	"github.com/tgdrive/teldrive/v2/internal/jobs"
 	"github.com/tgdrive/teldrive/v2/internal/lanaccess"
-	"github.com/tgdrive/teldrive/v2/internal/legacymigrate"
 	"github.com/tgdrive/teldrive/v2/internal/secureblob"
 	"github.com/tgdrive/teldrive/v2/internal/shares"
 	"github.com/tgdrive/teldrive/v2/internal/telegramstore"
@@ -66,7 +64,7 @@ type Dependencies struct {
 
 type App struct {
 	config            config.Config
-	pool              *pgxpool.Pool
+	pool              *tddb.Pool
 	http              *http.Server
 	jobs              *jobs.Runtime
 	events            *userevents.Service
@@ -77,6 +75,9 @@ type App struct {
 	// settings. It is a field rather than a method because it closes over the
 	// store and the runtime, and it only runs once the workers are live.
 	syncBackupSchedule func(ctx context.Context) error
+	// reconnectMount restores a previously configured WebDAV drive mapping once
+	// the HTTP server is live again (reboot, upgrade, port change).
+	reconnectMount func(ctx context.Context)
 
 	mu      sync.Mutex
 	running bool
@@ -95,36 +96,22 @@ func New(ctx context.Context, cfg config.Config, dependencies Dependencies) (*Ap
 	if logger == nil {
 		logger = slog.Default()
 	}
-	if cfg.Database.AutoMigrateLegacy {
-		migrationVerifier, err := buildLegacyBotVerifier(cfg, dependencies.Logger)
-		if err != nil {
-			return nil, fmt.Errorf("create legacy bot verifier: %w", err)
-		}
-		report, migrated, err := legacymigrate.MigrateIfNeeded(ctx, cfg.Database, cfg.Security.DataKey, migrationVerifier)
-		if err != nil {
-			return nil, fmt.Errorf("migrate legacy database: %w", err)
-		}
-		if migrated {
-			logger.Info("database.legacy_migration.completed",
-				"users", report.Users,
-				"channels", report.Channels,
-				"bots", report.Bots,
-				"folders", report.Folders,
-				"files", report.Files,
-				"file_parts", report.FileParts,
-				"backup_schema", report.BackupSchema,
-			)
-		}
+	if err := datadir.Set(cfg.DataDir); err != nil {
+		return nil, fmt.Errorf("prepare data directory: %w", err)
 	}
-	if err := sqlcgen.ConfigureSchema(cfg.Database.Schema); err != nil {
-		return nil, fmt.Errorf("configure database schema: %w", err)
+	dbConfig := cfg.Database
+	if strings.TrimSpace(dbConfig.Path) == "" {
+		dbConfig.Path = filepath.Join(datadir.Dir(), "teldrive.db")
 	}
-	if err := database.Migrate(ctx, cfg.Database); err != nil {
-		return nil, fmt.Errorf("migrate application database: %w", err)
+	if dbConfig.MaxReaders <= 0 {
+		dbConfig.MaxReaders = 8
 	}
-	pool, err := database.Open(ctx, cfg.Database)
+	if dbConfig.BusyTimeout <= 0 {
+		dbConfig.BusyTimeout = 10 * time.Second
+	}
+	pool, err := tddb.Open(ctx, dbConfig)
 	if err != nil {
-		return nil, err
+		return nil, fmt.Errorf("open SQLite database: %w", err)
 	}
 	cleanupPool := true
 	defer func() {
@@ -132,7 +119,10 @@ func New(ctx context.Context, cfg config.Config, dependencies Dependencies) (*Ap
 			pool.Close()
 		}
 	}()
-
+	if err := tddb.Migrate(ctx, pool, filepath.Join(datadir.Dir(), "backups"), logger); err != nil {
+		return nil, fmt.Errorf("migrate application database: %w", err)
+	}
+	logger.Info("database.ready", "path", dbConfig.Path, "schema_version", tddb.LatestSchemaVersion())
 	secureCipher, err := secureblob.New(cfg.Security.DataKey)
 	if err != nil {
 		return nil, fmt.Errorf("create secure data cipher: %w", err)
@@ -230,7 +220,7 @@ func New(ctx context.Context, cfg config.Config, dependencies Dependencies) (*Ap
 	// the settings ask for it and the snapshot is sealed.
 	backupService.SetVaultKey(dependencies.VaultKey)
 	jobRuntime, err := jobs.NewRuntimeWithBackup(
-		pool, storage, cfg.Database.Schema, botService, secureCipher, cfg.Uploads.SessionTTL,
+		pool, storage, "main", botService, secureCipher, cfg.Uploads.SessionTTL,
 		jobs.UploaderServices{Catalog: catalogService, Uploads: uploadService, Pipeline: uploadPipeline, ActiveKeyVersion: cfg.Encryption.ActiveKeyVersion, LocalImportRoots: cfg.Uploads.LocalImportRoots},
 		backupService,
 		fileService,
@@ -296,7 +286,7 @@ func New(ctx context.Context, cfg config.Config, dependencies Dependencies) (*Ap
 		return nil, fmt.Errorf("configure backups: %w", err)
 	}
 	vaultHandler, err := newVaultHandler(vaultConfig{
-		store:       vault.NewStore(vault.DefaultDataDir(), dependencies.Logger),
+		store:       vault.NewStore(datadir.Dir(), dependencies.Logger),
 		cfg:         cfg,
 		authService: authService,
 		logger:      dependencies.Logger,
@@ -319,7 +309,7 @@ func New(ctx context.Context, cfg config.Config, dependencies Dependencies) (*Ap
 	}
 	// The shell's preferences - where a save goes, whether to ask every time -
 	// live with the rest of this machine's data, next to the database.
-	desktopStore := desktop.NewSettingsStore(filepath.Dir(backupStore.Path()))
+	desktopStore := desktop.NewSettingsStore(datadir.Dir())
 	if err := desktopStore.Load(); err != nil {
 		logger.Warn("desktop.settings", "error", err)
 	}
@@ -389,6 +379,9 @@ func New(ctx context.Context, cfg config.Config, dependencies Dependencies) (*Ap
 			return nil
 		}
 		return jobRuntime.SyncBackupPeriodicJob(ctx, settings.Enabled, backupStore.Interval(), settings.OwnerUserID)
+	}
+	if system, ok := extras.system.(*systemHandler); ok {
+		application.reconnectMount = system.reconnectMount
 	}
 	cleanupPool = false
 	cleanupTelegramDownloads = false
@@ -472,7 +465,7 @@ func (a *App) Handler() http.Handler {
 	return a.http.Handler
 }
 
-func (a *App) Pool() *pgxpool.Pool {
+func (a *App) Pool() *tddb.Pool {
 	if a == nil {
 		return nil
 	}
@@ -546,6 +539,13 @@ func (a *App) Serve(ctx context.Context, listener net.Listener) error {
 				startupLogger.Error("backup.schedule.startup_failed", "error", err)
 			}
 		}
+	}
+	if a.reconnectMount != nil {
+		go func() {
+			reconnectCtx, cancel := context.WithTimeout(ctx, 45*time.Second)
+			defer cancel()
+			a.reconnectMount(reconnectCtx)
+		}()
 	}
 	a.http.BaseContext = func(net.Listener) context.Context { return ctx }
 	serveErrors := make(chan error, 1)

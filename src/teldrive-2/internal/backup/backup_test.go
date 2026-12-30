@@ -64,7 +64,7 @@ func (f *fakeQuerier) ListFilesAdvanced(_ context.Context, arg sqlcgen.ListFiles
 			continue
 		}
 		out = append(out, file)
-		if int32(len(out)) >= arg.PageSize {
+		if int64(len(out)) >= arg.PageSize {
 			break
 		}
 	}

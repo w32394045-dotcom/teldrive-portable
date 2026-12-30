@@ -4,11 +4,10 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"github.com/jackc/pgx/v5/pgtype"
+	tddb "github.com/tgdrive/teldrive/v2/internal/database"
 	"strings"
 	"time"
-
-	"github.com/jackc/pgx/v5"
-	"github.com/jackc/pgx/v5/pgtype"
 
 	"github.com/tgdrive/teldrive/v2/internal/db/sqlcgen"
 	"github.com/tgdrive/teldrive/v2/internal/dbtypes"
@@ -42,7 +41,7 @@ func (s *Service) List(ctx context.Context, in ListInput) ([]*sqlcgen.Channel, e
 	}
 	rows, err := s.queries.ListChannels(ctx, sqlcgen.ListChannelsParams{
 		UserID: in.UserID, AfterCreatedAt: dbtypes.OptionalTime(in.AfterCreatedAt),
-		AfterChannelID: afterID, PageSize: in.Limit,
+		AfterChannelID: afterID, PageSize: int64(in.Limit),
 	})
 	if err != nil {
 		return nil, fmt.Errorf("list channels: %w", err)
@@ -74,7 +73,7 @@ func (s *Service) Create(ctx context.Context, userID int64, name string, selecte
 		return nil, err
 	}
 	defer tx.Rollback(ctx)
-	q := s.queries.WithTx(tx)
+	q := sqlcgen.New(tx)
 	if selected {
 		if err := q.ClearSelectedChannel(ctx, userID); err != nil {
 			s.compensateDelete(userID, remote.ID)
@@ -109,9 +108,9 @@ func (s *Service) Select(ctx context.Context, userID, channelID int64) (*sqlcgen
 		return nil, fmt.Errorf("begin channel selection: %w", err)
 	}
 	defer tx.Rollback(ctx)
-	q := s.queries.WithTx(tx)
+	q := sqlcgen.New(tx)
 	channel, err := q.GetChannelForUser(ctx, sqlcgen.GetChannelForUserParams{UserID: userID, ChannelID: channelID})
-	if errors.Is(err, pgx.ErrNoRows) {
+	if errors.Is(err, tddb.ErrNoRows) {
 		return nil, ErrInvalidChannel
 	}
 	if err != nil {
@@ -138,7 +137,7 @@ func (s *Service) Delete(ctx context.Context, userID, channelID int64) error {
 		return ErrInvalidChannel
 	}
 	channel, err := s.queries.GetChannelForUser(ctx, sqlcgen.GetChannelForUserParams{UserID: userID, ChannelID: channelID})
-	if errors.Is(err, pgx.ErrNoRows) {
+	if errors.Is(err, tddb.ErrNoRows) {
 		return ErrInvalidChannel
 	}
 	if err != nil {
@@ -151,7 +150,7 @@ func (s *Service) Delete(ctx context.Context, userID, channelID int64) error {
 	if err != nil {
 		return fmt.Errorf("count channel references: %w", err)
 	}
-	if references > 0 {
+	if dbtypes.Int64(references) > 0 {
 		return ErrChannelInUse
 	}
 	if err := s.creator.Delete(ctx, userID, channelID); err != nil {

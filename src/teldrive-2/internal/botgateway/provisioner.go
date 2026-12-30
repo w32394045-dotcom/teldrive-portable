@@ -3,13 +3,11 @@ package botgateway
 import (
 	"context"
 	"fmt"
-	"strings"
-
-	"github.com/jackc/pgx/v5/pgxpool"
-
 	"github.com/tgdrive/teldrive/v2/internal/bots"
+	tddb "github.com/tgdrive/teldrive/v2/internal/database"
 	"github.com/tgdrive/teldrive/v2/internal/db/sqlcgen"
 	"github.com/tgdrive/teldrive/v2/internal/telegramstore"
+	"strings"
 )
 
 // ExistingChannelProvisioner ensures a bot cannot become upload-eligible until
@@ -19,7 +17,7 @@ type ExistingChannelProvisioner struct {
 	storage telegramstore.BotInviter
 }
 
-func NewExistingChannelProvisioner(pool *pgxpool.Pool, storage telegramstore.BotInviter) (*ExistingChannelProvisioner, error) {
+func NewExistingChannelProvisioner(pool *tddb.Pool, storage telegramstore.BotInviter) (*ExistingChannelProvisioner, error) {
 	if pool == nil || storage == nil {
 		return nil, bots.ErrInvalidInput
 	}

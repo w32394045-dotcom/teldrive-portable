@@ -6,13 +6,10 @@ import (
 	"encoding/binary"
 	"errors"
 	"fmt"
+	tddb "github.com/tgdrive/teldrive/v2/internal/database"
+	"github.com/tgdrive/teldrive/v2/internal/db/sqlcgen"
 	"strings"
 	"time"
-
-	"github.com/jackc/pgx/v5"
-	"github.com/jackc/pgx/v5/pgxpool"
-
-	"github.com/tgdrive/teldrive/v2/internal/db/sqlcgen"
 )
 
 var (
@@ -44,14 +41,14 @@ type Config struct {
 }
 
 type Service struct {
-	pool    *pgxpool.Pool
+	pool    *tddb.Pool
 	queries *sqlcgen.Queries
 	creator Creator
 	config  Config
 	now     func() time.Time
 }
 
-func NewService(pool *pgxpool.Pool, creator Creator, cfg Config) *Service {
+func NewService(pool *tddb.Pool, creator Creator, cfg Config) *Service {
 	if cfg.NamePrefix == "" {
 		cfg.NamePrefix = "storage"
 	}
@@ -75,7 +72,7 @@ func (s *Service) Resolve(ctx context.Context, userID, requestedChannelID int64)
 			UserID:    userID,
 			ChannelID: requestedChannelID,
 		})
-		if errors.Is(err, pgx.ErrNoRows) {
+		if errors.Is(err, tddb.ErrNoRows) {
 			return 0, ErrInvalidChannel
 		}
 		if err != nil {
@@ -105,12 +102,12 @@ func (s *Service) Resolve(ctx context.Context, userID, requestedChannelID int64)
 				return selected.ChannelID, nil
 			}
 		}
-	} else if !errors.Is(err, pgx.ErrNoRows) {
+	} else if !errors.Is(err, tddb.ErrNoRows) {
 		return 0, fmt.Errorf("get selected channel: %w", err)
 	}
 
 	if !s.config.AutoCreate {
-		if errors.Is(err, pgx.ErrNoRows) {
+		if errors.Is(err, tddb.ErrNoRows) {
 			return 0, ErrNoSelected
 		}
 		return 0, ErrAutoCreateOff
@@ -146,7 +143,7 @@ func (s *Service) ResolveMany(ctx context.Context, userID int64, count int) (cha
 	}()
 
 	selected, selectedErr := queries.GetSelectedChannel(ctx, userID)
-	if selectedErr != nil && !errors.Is(selectedErr, pgx.ErrNoRows) {
+	if selectedErr != nil && !errors.Is(selectedErr, tddb.ErrNoRows) {
 		return nil, fmt.Errorf("get selected channel for allocation: %w", selectedErr)
 	}
 	for len(channelIDs) < count {
@@ -176,7 +173,7 @@ func (s *Service) ResolveMany(ctx context.Context, userID int64, count int) (cha
 			continue
 		}
 		if !s.config.AutoCreate {
-			if errors.Is(selectedErr, pgx.ErrNoRows) {
+			if errors.Is(selectedErr, tddb.ErrNoRows) {
 				return nil, ErrNoSelected
 			}
 			return nil, ErrAutoCreateOff
@@ -190,7 +187,7 @@ func (s *Service) ResolveMany(ctx context.Context, userID int64, count int) (cha
 	return channelIDs, nil
 }
 
-func (s *Service) createSelectedChannel(ctx context.Context, conn *pgxpool.Conn, queries *sqlcgen.Queries, userID int64) (*sqlcgen.Channel, error) {
+func (s *Service) createSelectedChannel(ctx context.Context, conn *tddb.Conn, queries *sqlcgen.Queries, userID int64) (*sqlcgen.Channel, error) {
 	if s.creator == nil {
 		return nil, errors.New("Telegram channel creator is not configured")
 	}
@@ -205,13 +202,13 @@ func (s *Service) createSelectedChannel(ctx context.Context, conn *pgxpool.Conn,
 	if strings.TrimSpace(remote.Name) == "" {
 		remote.Name = name
 	}
-	tx, err := conn.BeginTx(ctx, pgx.TxOptions{})
+	tx, err := conn.BeginTx(ctx, tddb.TxOptions{})
 	if err != nil {
 		s.compensateDelete(userID, remote.ID)
 		return nil, fmt.Errorf("begin channel allocation transaction: %w", err)
 	}
 	defer tx.Rollback(ctx)
-	q := queries.WithTx(tx)
+	q := sqlcgen.New(tx)
 	if err := q.ClearSelectedChannel(ctx, userID); err != nil {
 		s.compensateDelete(userID, remote.ID)
 		return nil, fmt.Errorf("clear selected channel: %w", err)
@@ -280,7 +277,7 @@ func (s *Service) rollover(ctx context.Context, userID int64) (channelID int64, 
 		if !full {
 			return selected.ChannelID, nil
 		}
-	} else if selectedErr != nil && !errors.Is(selectedErr, pgx.ErrNoRows) {
+	} else if selectedErr != nil && !errors.Is(selectedErr, tddb.ErrNoRows) {
 		return 0, fmt.Errorf("recheck selected channel: %w", selectedErr)
 	}
 
@@ -296,13 +293,13 @@ func (s *Service) rollover(ctx context.Context, userID int64) (channelID int64, 
 		remote.Name = name
 	}
 
-	tx, err := conn.BeginTx(ctx, pgx.TxOptions{})
+	tx, err := conn.BeginTx(ctx, tddb.TxOptions{})
 	if err != nil {
 		s.compensateDelete(userID, remote.ID)
 		return 0, fmt.Errorf("begin channel rollover transaction: %w", err)
 	}
 	defer tx.Rollback(ctx)
-	q := lockedQueries.WithTx(tx)
+	q := sqlcgen.New(tx)
 	if err := q.ClearSelectedChannel(ctx, userID); err != nil {
 		s.compensateDelete(userID, remote.ID)
 		return 0, fmt.Errorf("clear selected channel: %w", err)

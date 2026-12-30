@@ -1,16 +1,58 @@
 version: "2"
-
 sql:
-  - engine: postgresql
-    schema: db/migrations
-    queries: db/queries
+  - engine: "sqlite"
+    schema: "db/sqlite/migrations/0001_schema.sql"
+    queries: "db/sqlite/queries"
     gen:
       go:
-        package: sqlcgen
-        out: internal/db/sqlcgen
-        sql_package: pgx/v5
+        package: "sqlcgen"
+        out: "internal/db/sqlcgen"
+        sql_package: "database/sql"
         emit_interface: true
         emit_json_tags: true
         emit_empty_slices: true
         emit_result_struct_pointers: true
         emit_params_struct_pointers: false
+        overrides:
+          - db_type: "UUID"
+            go_type: "github.com/jackc/pgx/v5/pgtype.UUID"
+          - db_type: "UUID"
+            nullable: true
+            go_type: "github.com/jackc/pgx/v5/pgtype.UUID"
+          - db_type: "TIMESTAMPTZ"
+            go_type: "github.com/jackc/pgx/v5/pgtype.Timestamptz"
+          - db_type: "TIMESTAMPTZ"
+            nullable: true
+            go_type: "github.com/jackc/pgx/v5/pgtype.Timestamptz"
+          - db_type: "TEXT"
+            nullable: true
+            go_type: "github.com/jackc/pgx/v5/pgtype.Text"
+          - db_type: "BIGINT"
+            nullable: true
+            go_type: "github.com/jackc/pgx/v5/pgtype.Int8"
+          - db_type: "INTEGER"
+            nullable: true
+            go_type: "github.com/jackc/pgx/v5/pgtype.Int4"
+          - db_type: "BOOLEAN"
+            nullable: true
+            go_type: "github.com/jackc/pgx/v5/pgtype.Bool"
+          - column: "users.role"
+            go_type: "github.com/tgdrive/teldrive/v2/internal/dbtypes.UserRole"
+          - column: "telegram_login_flows.method"
+            go_type: "github.com/tgdrive/teldrive/v2/internal/dbtypes.TelegramLoginMethod"
+          - column: "channels.health"
+            go_type: "github.com/tgdrive/teldrive/v2/internal/dbtypes.ChannelHealth"
+          - column: "files.kind"
+            go_type: "github.com/tgdrive/teldrive/v2/internal/dbtypes.FileKind"
+          - column: "files.status"
+            go_type: "github.com/tgdrive/teldrive/v2/internal/dbtypes.FileStatus"
+          - column: "upload_sessions.conflict_policy"
+            go_type: "github.com/tgdrive/teldrive/v2/internal/dbtypes.NameConflictPolicy"
+          - column: "upload_sessions.state"
+            go_type: "github.com/tgdrive/teldrive/v2/internal/dbtypes.UploadState"
+          - column: "upload_parts.state"
+            go_type: "github.com/tgdrive/teldrive/v2/internal/dbtypes.UploadPartState"
+          - column: "file_shares.permission"
+            go_type: "github.com/tgdrive/teldrive/v2/internal/dbtypes.SharePermission"
+          - column: "file_access_grants.permission"
+            go_type: "github.com/tgdrive/teldrive/v2/internal/dbtypes.SharePermission"

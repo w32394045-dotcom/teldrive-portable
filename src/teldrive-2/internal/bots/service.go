@@ -2,16 +2,14 @@ package bots
 
 import (
 	"context"
-	"encoding/json"
 	"errors"
 	"fmt"
+	tddb "github.com/tgdrive/teldrive/v2/internal/database"
 	"strconv"
 	"strings"
 	"time"
 
 	"github.com/jackc/pgx/v5/pgtype"
-	"github.com/jackc/pgx/v5/pgxpool"
-
 	"github.com/tgdrive/teldrive/v2/internal/db/sqlcgen"
 	"github.com/tgdrive/teldrive/v2/internal/dbtypes"
 	"github.com/tgdrive/teldrive/v2/internal/secureblob"
@@ -44,7 +42,7 @@ type ListInput struct {
 }
 
 type Service struct {
-	pool     *pgxpool.Pool
+	pool     *tddb.Pool
 	queries  *sqlcgen.Queries
 	cipher   *secureblob.Cipher
 	verifier Verifier
@@ -55,7 +53,7 @@ type pendingBotRecord struct {
 	TokenCiphertext []byte `json:"token_ciphertext"`
 }
 
-func NewService(pool *pgxpool.Pool, cipher *secureblob.Cipher, verifier Verifier) (*Service, error) {
+func NewService(pool *tddb.Pool, cipher *secureblob.Cipher, verifier Verifier) (*Service, error) {
 	if pool == nil || cipher == nil || verifier == nil {
 		return nil, ErrInvalidInput
 	}
@@ -102,7 +100,7 @@ func (s *Service) InsertPending(ctx context.Context, userID int64, tokens []stri
 		return nil, fmt.Errorf("begin pending bot insert: %w", err)
 	}
 	defer tx.Rollback(ctx)
-	queries := s.queries.WithTx(tx)
+	queries := sqlcgen.New(tx)
 	records := make([]pendingBotRecord, 0, len(tokens))
 	order := make([]int64, 0, len(tokens))
 	seen := make(map[int64]struct{}, len(tokens))
@@ -123,13 +121,18 @@ func (s *Service) InsertPending(ctx context.Context, userID int64, tokens []stri
 		records = append(records, pendingBotRecord{BotID: botID, TokenCiphertext: ciphertext})
 		order = append(order, botID)
 	}
-	encoded, err := json.Marshal(records)
-	if err != nil {
-		return nil, fmt.Errorf("encode pending bots: %w", err)
-	}
-	inserted, err := queries.InsertPendingBots(ctx, sqlcgen.InsertPendingBotsParams{UserID: userID, Bots: encoded})
-	if err != nil {
-		return nil, fmt.Errorf("insert pending bots: %w", err)
+	inserted := make([]*sqlcgen.Bot, 0, len(records))
+	for _, record := range records {
+		row, insertErr := queries.InsertPendingBot(ctx, sqlcgen.InsertPendingBotParams{
+			BotID: record.BotID, UserID: userID, TokenCiphertext: record.TokenCiphertext,
+		})
+		if errors.Is(insertErr, tddb.ErrNoRows) {
+			continue // already pending: ON CONFLICT DO NOTHING returned no row
+		}
+		if insertErr != nil {
+			return nil, fmt.Errorf("insert pending bot %d: %w", record.BotID, insertErr)
+		}
+		inserted = append(inserted, row)
 	}
 	byID := make(map[int64]*sqlcgen.Bot, len(inserted))
 	for _, row := range inserted {
@@ -213,7 +216,7 @@ func (s *Service) List(ctx context.Context, in ListInput) ([]*sqlcgen.Bot, error
 	}
 	rows, err := s.queries.ListBots(ctx, sqlcgen.ListBotsParams{
 		UserID: in.UserID, AfterCreatedAt: dbtypes.OptionalTime(in.AfterCreatedAt),
-		AfterBotID: afterID, PageSize: in.Limit,
+		AfterBotID: afterID, PageSize: int64(in.Limit),
 	})
 	if err != nil {
 		return nil, fmt.Errorf("list bots: %w", err)

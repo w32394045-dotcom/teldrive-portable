@@ -124,15 +124,26 @@ func TestSetAutostartWritesCurrentUserRunKeyAndRemovesItAgain(t *testing.T) {
 func TestAutostartReflectsAnExistingRunEntry(t *testing.T) {
 	t.Parallel()
 	registry := newFakeRegistry()
-	registry.strings[key(HiveCurrentUser, runKeyPath, autostartValueName)] = `"C:\old\teldrive.exe" --autostart`
 	manager := newWithDeps(`C:\new\teldrive.exe`, registry, &fakeRunner{}, "windows")
+	registry.strings[key(HiveCurrentUser, runKeyPath, autostartValueName)] = manager.AutostartCommand()
 
 	status := manager.Autostart(context.Background())
 	if !status.Enabled {
-		t.Fatal("an existing Run entry must be reported as enabled")
+		t.Fatal("a Run entry pointing at the current executable must be reported as enabled")
 	}
-	if status.Command != `"C:\old\teldrive.exe" --autostart` {
+	if status.Command != manager.AutostartCommand() {
 		t.Fatalf("command = %q", status.Command)
+	}
+
+	// A Run value left behind by the retired GUI executable (or an old unzipped
+	// folder) must be reported as broken rather than as working autostart.
+	registry.strings[key(HiveCurrentUser, runKeyPath, autostartValueName)] = `"C:\old\teldrive-gui.exe" --autostart`
+	stale := manager.Autostart(context.Background())
+	if stale.Enabled {
+		t.Fatal("a stale Run entry must not be reported as enabled")
+	}
+	if !strings.Contains(stale.Detail, "旧") {
+		t.Fatalf("stale detail = %q", stale.Detail)
 	}
 }
 
@@ -257,7 +268,7 @@ func TestMountUsesPersistentCredentials(t *testing.T) {
 	}
 	call := strings.Join(lastCall(t, runner), " ")
 	for _, want := range []string{
-		"net use Z: http://127.0.0.1:8080/webdav",
+		"net use Z: \\\\127.0.0.1@8080\\webdav",
 		"/user:teldrive secret-key",
 		"/persistent:yes", // survives a reboot, which pairing with autostart relies on
 	} {
@@ -295,15 +306,24 @@ func TestUnmountDeletesTheMappingAndSurfacesFailures(t *testing.T) {
 		t.Fatalf("unmount command = %q", call)
 	}
 
-	failing := &fakeRunner{err: errors.New("exit status 2"), outputs: map[string]string{
+	// "not found" means the mapping is already gone: that is success.
+	alreadyGone := &fakeRunner{err: errors.New("exit status 2"), outputs: map[string]string{
 		"net use Y: /delete /y": "找不到网络连接。",
+	}}
+	manager = newWithDeps("", newFakeRegistry(), alreadyGone, "windows")
+	if err := manager.Unmount(context.Background(), "Y:"); err != nil {
+		t.Fatalf("unmount of a missing mapping should succeed, got %v", err)
+	}
+
+	failing := &fakeRunner{err: errors.New("exit status 2"), outputs: map[string]string{
+		"net use Y: /delete /y": "发生系统错误 5。拒绝访问。",
 	}}
 	manager = newWithDeps("", newFakeRegistry(), failing, "windows")
 	err := manager.Unmount(context.Background(), "Y:")
 	if err == nil {
 		t.Fatal("a failing unmount must return an error")
 	}
-	if !strings.Contains(err.Error(), "找不到网络连接") {
+	if !strings.Contains(err.Error(), "拒绝访问") {
 		t.Fatalf("error should carry net's message, got %v", err)
 	}
 }

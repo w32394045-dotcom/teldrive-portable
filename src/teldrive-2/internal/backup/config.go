@@ -26,6 +26,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"github.com/tgdrive/teldrive/v2/internal/datadir"
 	"io/fs"
 	"log/slog"
 	"os"
@@ -402,6 +403,9 @@ func DefaultConfigPath() string {
 // toggle: an explicit -c/--config flag, then a config file in the working
 // directory, then the default home location.
 func dataDir(args []string, homeDir func() (string, error)) string {
+	if explicit := datadir.Explicit(); explicit != "" {
+		return explicit
+	}
 	if flagPath := configFlagPath(args); flagPath != "" {
 		return filepath.Join(filepath.Dir(flagPath), "data")
 	}

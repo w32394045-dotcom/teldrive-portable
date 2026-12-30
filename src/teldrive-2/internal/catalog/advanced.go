@@ -4,13 +4,13 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	tddb "github.com/tgdrive/teldrive/v2/internal/database"
 	"regexp"
 	"strconv"
 	"strings"
 	"time"
 
 	"github.com/google/uuid"
-	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgtype"
 
 	"github.com/tgdrive/teldrive/v2/internal/db/sqlcgen"
@@ -46,7 +46,7 @@ func (s *Service) ResolveFolderPath(ctx context.Context, userID int64, rootID *u
 		id, err := s.queries.ResolveActiveChildFolder(ctx, sqlcgen.ResolveActiveChildFolderParams{
 			UserID: userID, ParentID: dbtypes.OptionalUUID(current), Name: component,
 		})
-		if errors.Is(err, pgx.ErrNoRows) {
+		if errors.Is(err, tddb.ErrNoRows) {
 			return nil, ErrInvalidParent
 		}
 		if err != nil {
@@ -89,7 +89,7 @@ func (s *Service) EnsureFolderPath(ctx context.Context, userID int64, rootID *uu
 		id, err := s.queries.ResolveActiveChildFolder(ctx, sqlcgen.ResolveActiveChildFolderParams{
 			UserID: userID, ParentID: dbtypes.OptionalUUID(current), Name: component,
 		})
-		if errors.Is(err, pgx.ErrNoRows) {
+		if errors.Is(err, tddb.ErrNoRows) {
 			folder, createErr := s.CreateFolder(ctx, CreateFolderInput{UserID: userID, ParentID: current, Name: component})
 			if errors.Is(createErr, ErrConflict) {
 				id, err = s.queries.ResolveActiveChildFolder(ctx, sqlcgen.ResolveActiveChildFolderParams{
@@ -186,7 +186,7 @@ func (s *Service) listAdvanced(ctx context.Context, in ListInput) ([]*sqlcgen.Fi
 		UpdatedBefore: dbtypes.OptionalTime(in.UpdatedBefore), AfterID: dbtypes.OptionalUUID(in.AfterID),
 		SortBy: in.Sort, AfterName: dbtypes.OptionalText(afterName), SortOrder: in.Order,
 		AfterUpdatedAt: dbtypes.OptionalTime(afterUpdatedAt), AfterSize: dbtypes.OptionalInt8(afterSize),
-		PageSize: in.Limit,
+		PageSize: int64(in.Limit),
 	})
 	if err != nil {
 		return nil, fmt.Errorf("advanced file list: %w", err)
@@ -257,7 +257,7 @@ func (s *Service) CategoryStatistics(ctx context.Context, userID int64) ([]Categ
 	items := make([]CategoryStatistic, 0, len(rows))
 	for _, row := range rows {
 		items = append(items, CategoryStatistic{
-			Category: row.Category, TotalFiles: row.TotalFiles, TotalSize: row.TotalSize,
+			Category: row.Category, TotalFiles: row.TotalFiles, TotalSize: dbtypes.Int64(row.TotalSize),
 		})
 	}
 	return items, nil
@@ -281,7 +281,7 @@ func (s *Service) DriveStatistics(ctx context.Context, userID int64) (DriveStati
 		return DriveStatistic{}, fmt.Errorf("drive statistics: %w", err)
 	}
 	return DriveStatistic{
-		TotalFiles: row.TotalFiles, TotalFolders: row.TotalFolders, TotalBytes: row.TotalBytes,
+		TotalFiles: row.TotalFiles, TotalFolders: row.TotalFolders, TotalBytes: dbtypes.Int64(row.TotalBytes),
 		TrashedFiles: row.TrashedFiles, ActiveShares: row.ActiveShares, OpenUploads: row.OpenUploads,
 	}, nil
 }

@@ -3,7 +3,6 @@ package channels
 import (
 	"cmp"
 	"context"
-	"encoding/json"
 	"fmt"
 	"maps"
 	"slices"
@@ -36,16 +35,16 @@ func (s *Service) Sync(ctx context.Context, userID int64, remote []RemoteChannel
 		return nil, fmt.Errorf("begin channel sync: %w", err)
 	}
 	defer tx.Rollback(ctx)
-	queries := s.queries.WithTx(tx)
-	encoded, err := json.Marshal(items)
-	if err != nil {
-		return nil, fmt.Errorf("encode discovered channels: %w", err)
-	}
-	inserted, err := queries.UpsertDiscoveredChannels(ctx, sqlcgen.UpsertDiscoveredChannelsParams{
-		UserID: userID, Channels: encoded,
-	})
-	if err != nil {
-		return nil, fmt.Errorf("upsert discovered channels: %w", err)
+	queries := sqlcgen.New(tx)
+	inserted := make([]*sqlcgen.Channel, 0, len(items))
+	for _, item := range items {
+		row, upsertErr := queries.UpsertDiscoveredChannel(ctx, sqlcgen.UpsertDiscoveredChannelParams{
+			ChannelID: item.ID, UserID: userID, Name: item.Name,
+		})
+		if upsertErr != nil {
+			return nil, fmt.Errorf("upsert discovered channel %d: %w", item.ID, upsertErr)
+		}
+		inserted = append(inserted, row)
 	}
 	if err := tx.Commit(ctx); err != nil {
 		return nil, fmt.Errorf("commit channel sync: %w", err)

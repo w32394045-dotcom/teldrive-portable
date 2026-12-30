@@ -3,17 +3,14 @@ package jobs
 import (
 	"cmp"
 	"context"
-	"encoding/json"
 	"errors"
 	"fmt"
+	tddb "github.com/tgdrive/teldrive/v2/internal/database"
 	"slices"
 	"time"
 
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5/pgtype"
-	"github.com/jackc/pgx/v5/pgxpool"
-	"github.com/riverqueue/river"
-
 	"github.com/tgdrive/teldrive/v2/internal/db/sqlcgen"
 	"github.com/tgdrive/teldrive/v2/internal/dbtypes"
 	"github.com/tgdrive/teldrive/v2/internal/telegramstore"
@@ -37,8 +34,8 @@ type CleanupSweepArgs = UploadCleanupSweepArgs
 
 func (UploadCleanupSweepArgs) Kind() string { return UploadCleanupSweepKind }
 
-func (UploadCleanupSweepArgs) InsertOpts() river.InsertOpts {
-	return river.InsertOpts{
+func (UploadCleanupSweepArgs) InsertOpts() InsertOpts {
+	return InsertOpts{
 		Queue:       CleanupQueue,
 		MaxAttempts: 3,
 		Priority:    2,
@@ -46,8 +43,8 @@ func (UploadCleanupSweepArgs) InsertOpts() river.InsertOpts {
 }
 
 type UploadCleanupWorker struct {
-	river.WorkerDefaults[UploadCleanupSweepArgs]
-	pool    *pgxpool.Pool
+	WorkerDefaults[UploadCleanupSweepArgs]
+	pool    *tddb.Pool
 	queries *sqlcgen.Queries
 	storage telegramstore.Storage
 }
@@ -59,19 +56,19 @@ type cleanupChannel struct {
 
 type cleanupPartRecord struct {
 	UploadID  uuid.UUID `json:"upload_id"`
-	PartNo    int32     `json:"part_no"`
+	PartNo    int64     `json:"part_no"`
 	MessageID int64     `json:"message_id"`
 }
 
-func NewUploadCleanupWorker(pool *pgxpool.Pool, storage telegramstore.Storage) *UploadCleanupWorker {
+func NewUploadCleanupWorker(pool *tddb.Pool, storage telegramstore.Storage) *UploadCleanupWorker {
 	return &UploadCleanupWorker{pool: pool, queries: sqlcgen.New(pool), storage: storage}
 }
 
-func (w *UploadCleanupWorker) Timeout(*river.Job[UploadCleanupSweepArgs]) time.Duration {
+func (w *UploadCleanupWorker) Timeout(*Task[UploadCleanupSweepArgs]) time.Duration {
 	return 2 * time.Hour
 }
 
-func (w *UploadCleanupWorker) Work(ctx context.Context, job *river.Job[UploadCleanupSweepArgs]) error {
+func (w *UploadCleanupWorker) Work(ctx context.Context, job *Task[UploadCleanupSweepArgs]) error {
 	if w.pool == nil || w.storage == nil {
 		return ErrUploadCleanupNotConfigured
 	}
@@ -146,13 +143,15 @@ func (w *UploadCleanupWorker) cleanupUploads(ctx context.Context, sessions []*sq
 		if err := w.storage.DeleteMessages(ctx, channel.userID, channel.channelID, messageIDs); err != nil {
 			return fmt.Errorf("delete Telegram upload messages for user %d channel %d: %w", channel.userID, channel.channelID, err)
 		}
-		encoded, err := json.Marshal(records)
-		if err != nil {
-			return fmt.Errorf("encode cleaned upload parts: %w", err)
-		}
-		deleted, err := w.queries.DeleteUploadPartsForCleanup(ctx, encoded)
-		if err != nil {
-			return fmt.Errorf("delete upload parts after Telegram cleanup: %w", err)
+		var deleted int64
+		for _, record := range records {
+			result, err := w.queries.DeleteUploadPartForCleanup(ctx, sqlcgen.DeleteUploadPartForCleanupParams{
+				UploadID: dbtypes.UUID(record.UploadID), PartNo: record.PartNo, MessageID: dbtypes.Int8(record.MessageID),
+			})
+			if err != nil {
+				return fmt.Errorf("delete upload parts after Telegram cleanup: %w", err)
+			}
+			deleted += result
 		}
 		if deleted != int64(len(records)) {
 			return fmt.Errorf("%d upload parts changed during cleanup", int64(len(records))-deleted)

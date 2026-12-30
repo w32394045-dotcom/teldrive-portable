@@ -8,6 +8,7 @@ import (
 	"encoding/binary"
 	"errors"
 	"fmt"
+	tddb "github.com/tgdrive/teldrive/v2/internal/database"
 	"io"
 	"slices"
 	"strings"
@@ -15,9 +16,6 @@ import (
 
 	"github.com/golang-jwt/jwt/v5"
 	"github.com/google/uuid"
-	"github.com/jackc/pgx/v5"
-	"github.com/jackc/pgx/v5/pgxpool"
-
 	"github.com/tgdrive/teldrive/v2/internal/db/sqlcgen"
 	"github.com/tgdrive/teldrive/v2/internal/dbtypes"
 	"github.com/tgdrive/teldrive/v2/internal/principal"
@@ -43,7 +41,7 @@ type Config struct {
 }
 
 type Service struct {
-	pool    *pgxpool.Pool
+	pool    *tddb.Pool
 	queries *sqlcgen.Queries
 	cipher  *secureblob.Cipher
 	login   TelegramLogin
@@ -115,7 +113,7 @@ func (s *Service) RefreshTokenTTL() time.Duration {
 	return s.config.RefreshTokenTTL
 }
 
-func NewService(pool *pgxpool.Pool, cipher *secureblob.Cipher, login TelegramLogin, cfg Config) (*Service, error) {
+func NewService(pool *tddb.Pool, cipher *secureblob.Cipher, login TelegramLogin, cfg Config) (*Service, error) {
 	if pool == nil || cipher == nil || login == nil || len(cfg.SigningKey) < 32 || strings.TrimSpace(cfg.Issuer) == "" || cfg.AccessTokenTTL <= 0 || cfg.RefreshTokenTTL <= 0 || cfg.LoginFlowTTL <= 0 {
 		return nil, ErrInvalidInput
 	}
@@ -188,7 +186,7 @@ func (s *Service) PollQR(ctx context.Context, flowID uuid.UUID) (*VerifyResult, 
 	if flowID == uuid.Nil {
 		return nil, ErrInvalidInput
 	}
-	return s.withFlowLock(ctx, flowID, func(conn *pgxpool.Conn, flow *sqlcgen.TelegramLoginFlow) (*VerifyResult, error) {
+	return s.withFlowLock(ctx, flowID, func(conn *tddb.Conn, flow *sqlcgen.TelegramLoginFlow) (*VerifyResult, error) {
 		if flow.Method != sqlcgen.TelegramLoginMethodQr {
 			return nil, ErrInvalidInput
 		}
@@ -213,7 +211,7 @@ func (s *Service) PollQR(ctx context.Context, flowID uuid.UUID) (*VerifyResult, 
 		updated, err := sqlcgen.New(conn).UpdateTelegramLoginFlowState(ctx, sqlcgen.UpdateTelegramLoginFlowStateParams{
 			TelegramStateCiphertext: ciphertext, PasswordRequired: step.PasswordRequired, ID: flow.ID,
 		})
-		if errors.Is(err, pgx.ErrNoRows) {
+		if errors.Is(err, tddb.ErrNoRows) {
 			return nil, ErrFlowNotFound
 		}
 		if err != nil {
@@ -230,7 +228,7 @@ func (s *Service) VerifyCode(ctx context.Context, flowID uuid.UUID, code string)
 	if flowID == uuid.Nil || strings.TrimSpace(code) == "" {
 		return nil, ErrInvalidInput
 	}
-	return s.withFlowLock(ctx, flowID, func(conn *pgxpool.Conn, flow *sqlcgen.TelegramLoginFlow) (*VerifyResult, error) {
+	return s.withFlowLock(ctx, flowID, func(conn *tddb.Conn, flow *sqlcgen.TelegramLoginFlow) (*VerifyResult, error) {
 		if flow.Method != sqlcgen.TelegramLoginMethodPhone {
 			return nil, ErrInvalidInput
 		}
@@ -253,7 +251,7 @@ func (s *Service) VerifyPassword(ctx context.Context, flowID uuid.UUID, password
 	if flowID == uuid.Nil || password == "" {
 		return nil, ErrInvalidInput
 	}
-	return s.withFlowLock(ctx, flowID, func(conn *pgxpool.Conn, flow *sqlcgen.TelegramLoginFlow) (*VerifyResult, error) {
+	return s.withFlowLock(ctx, flowID, func(conn *tddb.Conn, flow *sqlcgen.TelegramLoginFlow) (*VerifyResult, error) {
 		if !flow.PasswordRequired {
 			return nil, ErrInvalidInput
 		}
@@ -269,7 +267,7 @@ func (s *Service) VerifyPassword(ctx context.Context, flowID uuid.UUID, password
 	})
 }
 
-func (s *Service) withFlowLock(ctx context.Context, flowID uuid.UUID, fn func(*pgxpool.Conn, *sqlcgen.TelegramLoginFlow) (*VerifyResult, error)) (result *VerifyResult, err error) {
+func (s *Service) withFlowLock(ctx context.Context, flowID uuid.UUID, fn func(*tddb.Conn, *sqlcgen.TelegramLoginFlow) (*VerifyResult, error)) (result *VerifyResult, err error) {
 	conn, err := s.pool.Acquire(ctx)
 	if err != nil {
 		return nil, fmt.Errorf("acquire login flow connection: %w", err)
@@ -289,7 +287,7 @@ func (s *Service) withFlowLock(ctx context.Context, flowID uuid.UUID, fn func(*p
 		}
 	}()
 	flow, err := queries.GetTelegramLoginFlow(ctx, dbtypes.UUID(flowID))
-	if errors.Is(err, pgx.ErrNoRows) {
+	if errors.Is(err, tddb.ErrNoRows) {
 		return nil, ErrFlowNotFound
 	}
 	if err != nil {
@@ -320,7 +318,7 @@ func (s *Service) decryptFlow(flow *sqlcgen.TelegramLoginFlow) (string, []byte, 
 	return phone, state, nil
 }
 
-func (s *Service) persistPendingFlow(ctx context.Context, conn *pgxpool.Conn, flow *sqlcgen.TelegramLoginFlow, step LoginStep) (*VerifyResult, error) {
+func (s *Service) persistPendingFlow(ctx context.Context, conn *tddb.Conn, flow *sqlcgen.TelegramLoginFlow, step LoginStep) (*VerifyResult, error) {
 	ciphertext, err := s.cipher.Seal("login-state", step.State)
 	if err != nil {
 		return nil, err
@@ -328,7 +326,7 @@ func (s *Service) persistPendingFlow(ctx context.Context, conn *pgxpool.Conn, fl
 	updated, err := sqlcgen.New(conn).UpdateTelegramLoginFlowState(ctx, sqlcgen.UpdateTelegramLoginFlowStateParams{
 		TelegramStateCiphertext: ciphertext, PasswordRequired: true, ID: flow.ID,
 	})
-	if errors.Is(err, pgx.ErrNoRows) {
+	if errors.Is(err, tddb.ErrNoRows) {
 		return nil, ErrFlowNotFound
 	}
 	if err != nil {
@@ -338,7 +336,7 @@ func (s *Service) persistPendingFlow(ctx context.Context, conn *pgxpool.Conn, fl
 	return &VerifyResult{Flow: &FlowResult{ID: id, ExpiresAt: updated.ExpiresAt.Time, PasswordRequired: true}}, nil
 }
 
-func (s *Service) completeLogin(ctx context.Context, conn *pgxpool.Conn, flowID uuid.UUID, step LoginStep) (*VerifyResult, error) {
+func (s *Service) completeLogin(ctx context.Context, conn *tddb.Conn, flowID uuid.UUID, step LoginStep) (*VerifyResult, error) {
 	if step.User == nil || step.User.ID <= 0 || len(step.Session) == 0 {
 		return nil, ErrLoginStateInvalid
 	}
@@ -361,7 +359,7 @@ func (s *Service) completeLogin(ctx context.Context, conn *pgxpool.Conn, flowID 
 		return nil, fmt.Errorf("begin login transaction: %w", err)
 	}
 	defer tx.Rollback(ctx)
-	q := s.queries.WithTx(tx)
+	q := sqlcgen.New(tx)
 
 	if err := q.AcquireUserBootstrapLock(ctx); err != nil {
 		return nil, fmt.Errorf("lock user bootstrap: %w", err)
@@ -398,7 +396,7 @@ func (s *Service) RenewAccess(ctx context.Context, refreshToken string) (*Access
 		return nil, ErrInvalidCredential
 	}
 	sessionRow, err := s.queries.GetSessionByRefreshTokenHash(ctx, refreshHash)
-	if errors.Is(err, pgx.ErrNoRows) {
+	if errors.Is(err, tddb.ErrNoRows) {
 		return nil, ErrInvalidCredential
 	}
 	if err != nil {
@@ -422,7 +420,7 @@ func (s *Service) Refresh(ctx context.Context, refreshToken string) (*TokenPair,
 		return nil, ErrInvalidCredential
 	}
 	sessionRow, err := s.queries.GetSessionByRefreshTokenHash(ctx, oldHash)
-	if errors.Is(err, pgx.ErrNoRows) {
+	if errors.Is(err, tddb.ErrNoRows) {
 		return nil, ErrInvalidCredential
 	}
 	if err != nil {
@@ -438,7 +436,7 @@ func (s *Service) Refresh(ctx context.Context, refreshToken string) (*TokenPair,
 	}
 	if _, err := s.queries.RotateSessionRefreshToken(ctx, sqlcgen.RotateSessionRefreshTokenParams{
 		NewRefreshTokenHash: newHash, SessionID: sessionRow.ID, OldRefreshTokenHash: oldHash,
-	}); errors.Is(err, pgx.ErrNoRows) {
+	}); errors.Is(err, tddb.ErrNoRows) {
 		return nil, ErrInvalidCredential
 	} else if err != nil {
 		return nil, fmt.Errorf("rotate refresh token: %w", err)
@@ -465,7 +463,7 @@ func (s *Service) AuthenticateBearer(ctx context.Context, raw string) (principal
 	if err != nil {
 		return principal.Identity{}, ErrInvalidCredential
 	}
-	if _, err := s.queries.GetActiveSession(ctx, sqlcgen.GetActiveSessionParams{SessionID: dbtypes.UUID(claims.SessionID), UserID: userID}); errors.Is(err, pgx.ErrNoRows) {
+	if _, err := s.queries.GetActiveSession(ctx, sqlcgen.GetActiveSessionParams{SessionID: dbtypes.UUID(claims.SessionID), UserID: userID}); errors.Is(err, tddb.ErrNoRows) {
 		return principal.Identity{}, ErrInvalidCredential
 	} else if err != nil {
 		return principal.Identity{}, err
@@ -484,7 +482,7 @@ func (s *Service) AuthenticateAPIKey(ctx context.Context, raw string) (principal
 		return principal.Identity{}, ErrInvalidCredential
 	}
 	row, err := s.queries.GetActiveAPIKeyByHash(ctx, hash)
-	if errors.Is(err, pgx.ErrNoRows) {
+	if errors.Is(err, tddb.ErrNoRows) {
 		return principal.Identity{}, ErrInvalidCredential
 	}
 	if err != nil {
@@ -503,7 +501,7 @@ func (s *Service) GetUser(ctx context.Context, userID int64) (*sqlcgen.User, err
 		return nil, ErrInvalidInput
 	}
 	row, err := s.queries.GetUser(ctx, userID)
-	if errors.Is(err, pgx.ErrNoRows) {
+	if errors.Is(err, tddb.ErrNoRows) {
 		return nil, ErrSessionNotFound
 	}
 	if err != nil {
@@ -538,7 +536,7 @@ func (s *Service) ListSessions(ctx context.Context, in ListSessionsInput) ([]*sq
 	}
 	rows, err := s.queries.ListSessions(ctx, sqlcgen.ListSessionsParams{
 		UserID: in.UserID, AfterCreatedAt: dbtypes.OptionalTime(in.AfterCreatedAt),
-		AfterID: dbtypes.OptionalUUID(in.AfterID), PageSize: in.Limit,
+		AfterID: dbtypes.OptionalUUID(in.AfterID), PageSize: int64(in.Limit),
 	})
 	if err != nil {
 		return nil, fmt.Errorf("list sessions: %w", err)
@@ -597,7 +595,7 @@ func (s *Service) ListAPIKeys(ctx context.Context, in ListAPIKeysInput) ([]*sqlc
 	}
 	rows, err := s.queries.ListAPIKeys(ctx, sqlcgen.ListAPIKeysParams{
 		UserID: in.UserID, AfterCreatedAt: dbtypes.OptionalTime(in.AfterCreatedAt),
-		AfterID: dbtypes.OptionalUUID(in.AfterID), PageSize: in.Limit,
+		AfterID: dbtypes.OptionalUUID(in.AfterID), PageSize: int64(in.Limit),
 	})
 	if err != nil {
 		return nil, fmt.Errorf("list API keys: %w", err)
@@ -648,7 +646,7 @@ func (s *Service) UpdateUserRole(ctx context.Context, userID int64, role sqlcgen
 		return nil, ErrInvalidInput
 	}
 	row, err := s.queries.UpdateUserRole(ctx, sqlcgen.UpdateUserRoleParams{Role: role, UserID: userID})
-	if errors.Is(err, pgx.ErrNoRows) {
+	if errors.Is(err, tddb.ErrNoRows) {
 		return nil, ErrSessionNotFound
 	}
 	if err != nil {
@@ -662,7 +660,7 @@ func (s *Service) SetUserDisabled(ctx context.Context, userID int64, disabled bo
 		return nil, ErrInvalidInput
 	}
 	row, err := s.queries.SetUserDisabled(ctx, sqlcgen.SetUserDisabledParams{Disabled: disabled, UserID: userID})
-	if errors.Is(err, pgx.ErrNoRows) {
+	if errors.Is(err, tddb.ErrNoRows) {
 		return nil, ErrSessionNotFound
 	}
 	if err != nil {
@@ -684,7 +682,7 @@ func (s *Service) RevokeUserAccess(ctx context.Context, userID int64) error {
 		return ErrInvalidInput
 	}
 	user, err := s.queries.GetUser(ctx, userID)
-	if errors.Is(err, pgx.ErrNoRows) {
+	if errors.Is(err, tddb.ErrNoRows) {
 		return ErrSessionNotFound
 	}
 	if err != nil {

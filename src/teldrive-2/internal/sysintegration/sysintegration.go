@@ -73,6 +73,7 @@ type Manager struct {
 	registry Registry
 	runner   Runner
 	platform string
+	elevated func() bool
 }
 
 func New(exePath string) *Manager {
@@ -81,6 +82,7 @@ func New(exePath string) *Manager {
 		registry: platformRegistry{},
 		runner:   execRunner{},
 		platform: platformName(),
+		elevated: processElevated,
 	}
 }
 
@@ -113,6 +115,18 @@ func (m *Manager) Autostart(ctx context.Context) AutostartStatus {
 	value, ok := m.registry.ReadString(HiveCurrentUser, runKeyPath, autostartValueName)
 	if !ok {
 		return AutostartStatus{Supported: true, Enabled: false, Command: m.AutostartCommand()}
+	}
+	expected := m.AutostartCommand()
+	if strings.TrimSpace(value) != expected {
+		// The Run value can point at another executable (typically the retired
+		// teldrive-gui.exe from v2.6.0, or an old unzipped folder). It must not be
+		// reported as working autostart: turning the switch on rewrites it.
+		return AutostartStatus{
+			Supported: true,
+			Enabled:   false,
+			Command:   value,
+			Detail:    "开机自启项指向旧程序或旧位置，重新开启即可自动修复为当前 teldrive.exe。",
+		}
 	}
 	return AutostartStatus{
 		Supported: true,
@@ -251,6 +265,7 @@ func (m *Manager) FixCommand() string {
 		fmt.Sprintf("Set-ItemProperty -Path 'HKLM:\\%s' -Name '%s' -Value %d -Type DWord", webClientKeyPath, basicAuthLevelName, basicAuthLevelHTTP),
 		fmt.Sprintf("Set-ItemProperty -Path 'HKLM:\\%s' -Name '%s' -Value %d -Type DWord", webClientKeyPath, fileSizeLimitName, recommendedFileSizeLimit),
 		"Set-Service -Name WebClient -StartupType Automatic",
+		"Stop-Service -Name WebClient -Force -ErrorAction SilentlyContinue",
 		"Start-Service -Name WebClient",
 	}
 	return strings.Join(steps, "; ")
@@ -321,24 +336,87 @@ func (m *Manager) MountStatus(ctx context.Context, url string) MountStatus {
 }
 
 // Mount maps the DAV tree to a drive letter and remembers it across reboots.
+//
+// It is written to be safely repeatable: any earlier Teldrive mapping (possibly
+// pointing at an old port, or carrying credentials that were rotated) is removed
+// first, an occupied drive letter is skipped, and the mapping is created in the
+// interactive user's own logon session with the UNC spelling the Windows WebDAV
+// redirector expects (\\host@port\path). Errors carry the full `net use` output
+// so the settings page can show what Windows actually said.
 func (m *Manager) Mount(ctx context.Context, url, user, password, drive string) (string, error) {
 	if m.platform != "windows" {
 		return "", ErrUnsupported
 	}
+	if m.elevated != nil && m.elevated() {
+		return "", errors.New("Teldrive 正在以管理员身份运行：这样创建的映射盘只有管理员窗口能看到。请以普通用户身份重新启动 Teldrive 后再挂载（注册表修复会自动单独提权）")
+	}
+	wanted := normalizeMountURL(url)
+
+	// 1. Drop stale Teldrive loopback mappings (old port or old credentials).
+	existingOutput, _ := m.runner.Run(ctx, "net", "use")
+	for _, row := range parseNetUse(string(existingOutput)) {
+		target := row.target
+		if target == "" {
+			continue
+		}
+		ours := strings.Contains(target, "127.0.0.1") && strings.Contains(target, "webdav")
+		if ours && (target != wanted || strings.EqualFold(row.drive, drive)) {
+			_, _ = m.runner.Run(ctx, "net", "use", row.drive, "/delete", "/y")
+		}
+	}
+
+	// 2. Choose a free drive letter, never one held by somebody else's mapping.
 	if drive == "" {
 		output, _ := m.runner.Run(ctx, "net", "use")
 		drive = m.pickDriveLetter(string(output))
+	} else {
+		output, _ := m.runner.Run(ctx, "net", "use")
+		for _, row := range parseNetUse(string(output)) {
+			if strings.EqualFold(row.drive, drive) {
+				drive = m.pickDriveLetter(string(output))
+				break
+			}
+		}
 	}
-	if drive == "" {
-		return "", errors.New("没有可用的盘符")
+	if strings.TrimSpace(drive) == "" {
+		return "", errors.New("没有可用的盘符：Z 到 D 都已被占用，请先断开一个已有映射")
 	}
-	// /persistent:yes keeps the mapping after a reboot, which is the point of
-	// pairing this with autostart.
-	args := []string{"use", drive, url, fmt.Sprintf("/user:%s", user), password, "/persistent:yes"}
+
+	// 3. Mount persistently in the normal user session.
+	target := webdavUNC(url)
+	args := []string{"use", drive, target, fmt.Sprintf("/user:%s", user), password, "/persistent:yes"}
 	if output, err := m.runner.Run(ctx, "net", args...); err != nil {
-		return drive, fmt.Errorf("%s: %s", err, firstLine(string(output)))
+		return drive, fmt.Errorf("net use 失败：%v；Windows 输出：%s", err, strings.TrimSpace(string(output)))
 	}
 	return drive, nil
+}
+
+// webdavUNC turns http://127.0.0.1:18787/webdav into \\127.0.0.1@18787\webdav,
+// the spelling Windows WebClient understands reliably via `net use`.
+func webdavUNC(url string) string {
+	trimmed := strings.TrimSpace(url)
+	if strings.HasPrefix(trimmed, `\\`) {
+		return trimmed
+	}
+	lowered := strings.ToLower(trimmed)
+	rest := ""
+	switch {
+	case strings.HasPrefix(lowered, "http://"):
+		rest = trimmed[len("http://"):]
+	case strings.HasPrefix(lowered, "https://"):
+		rest = trimmed[len("https://"):]
+	default:
+		return trimmed
+	}
+	hostPart, pathPart, _ := strings.Cut(rest, "/")
+	// WebClient spells host:port as host@port inside a UNC path.
+	hostPart = strings.Replace(hostPart, ":", "@", 1)
+	target := `\\` + hostPart
+	pathPart = strings.Trim(pathPart, "/")
+	if pathPart != "" {
+		target += `\` + strings.ReplaceAll(pathPart, "/", `\`)
+	}
+	return target
 }
 
 // Unmount removes the mapping.
@@ -351,7 +429,12 @@ func (m *Manager) Unmount(ctx context.Context, drive string) error {
 		return errors.New("未指定盘符")
 	}
 	if output, err := m.runner.Run(ctx, "net", "use", drive, "/delete", "/y"); err != nil {
-		return fmt.Errorf("%s: %s", err, firstLine(string(output)))
+		text := string(output)
+		lowered := strings.ToLower(text)
+		if strings.Contains(lowered, "not found") || strings.Contains(lowered, "could not be found") || strings.Contains(text, "找不到") || strings.Contains(lowered, "2250") {
+			return nil // already not mapped: the desired end state
+		}
+		return fmt.Errorf("%s: %s", err, firstLine(text))
 	}
 	return nil
 }

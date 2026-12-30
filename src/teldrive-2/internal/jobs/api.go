@@ -10,10 +10,7 @@ import (
 	"strings"
 	"time"
 
-	"github.com/jackc/pgx/v5"
-	"github.com/riverqueue/river"
-	"github.com/riverqueue/river/riverdriver"
-	"github.com/riverqueue/river/rivertype"
+	"github.com/jackc/pgx/v5/pgtype"
 )
 
 var ErrInvalidCursor = errors.New("invalid job cursor")
@@ -79,7 +76,7 @@ type Statistics struct {
 }
 
 func (r *Runtime) List(ctx context.Context, input ListInput) ([]Job, string, error) {
-	if r == nil || r.client == nil {
+	if r == nil || r.pool == nil {
 		return nil, "", ErrRuntimeNotConfigured
 	}
 	if input.Limit <= 0 || input.Limit > 200 {
@@ -89,33 +86,35 @@ func (r *Runtime) List(ctx context.Context, input ListInput) ([]Job, string, err
 	if err != nil {
 		return nil, "", err
 	}
-
-	params := river.NewJobListParams().
-		OrderBy(river.JobListOrderByID, river.SortOrderDesc).
-		First(int(input.Limit) + 1)
+	var where []string
+	var args []any
 	if input.UserID > 0 {
-		params = params.Where("args->>'user_id' = @user_id", river.NamedArgs{"user_id": strconv.FormatInt(input.UserID, 10)})
+		where = append(where, `CAST(json_extract(args, '$.user_id') AS INTEGER) = ?`)
+		args = append(args, input.UserID)
 	}
 	if beforeID > 0 {
-		params = params.Where("id < @before_id", river.NamedArgs{"before_id": beforeID})
+		where = append(where, `id < ?`)
+		args = append(args, beforeID)
 	}
 	if input.State != "" {
-		params = params.States(rivertype.JobState(input.State))
+		where = append(where, `state = ?`)
+		args = append(args, input.State)
 	}
 	if input.Kind != "" {
-		params = params.Kinds(input.Kind)
+		where = append(where, `kind = ?`)
+		args = append(args, input.Kind)
 	}
 	if input.Queue != "" {
-		params = params.Queues(input.Queue)
+		where = append(where, `queue = ?`)
+		args = append(args, input.Queue)
 	}
-
-	result, err := r.client.JobList(ctx, params)
+	records, err := r.listRecords(ctx, where, args, int(input.Limit)+1)
 	if err != nil {
 		return nil, "", fmt.Errorf("list jobs: %w", err)
 	}
-	items := make([]Job, 0, len(result.Jobs))
-	for _, row := range result.Jobs {
-		items = append(items, jobFromRiver(row))
+	items := make([]Job, 0, len(records))
+	for _, rec := range records {
+		items = append(items, jobFromRecord(rec))
 	}
 	var next string
 	if len(items) > int(input.Limit) {
@@ -125,9 +124,20 @@ func (r *Runtime) List(ctx context.Context, input ListInput) ([]Job, string, err
 	return items, next, nil
 }
 
+func (r *Runtime) Get(ctx context.Context, id int64) (Job, error) {
+	if r == nil || r.pool == nil {
+		return Job{}, ErrRuntimeNotConfigured
+	}
+	rec, err := r.getRecord(ctx, id)
+	if err != nil {
+		return Job{}, err
+	}
+	return jobFromRecord(rec), nil
+}
+
 func (r *Runtime) GetForUser(ctx context.Context, id, userID int64) (Job, error) {
 	if userID <= 0 {
-		return Job{}, river.ErrNotFound
+		return Job{}, ErrJobNotFound
 	}
 	item, err := r.Get(ctx, id)
 	if err != nil {
@@ -135,7 +145,7 @@ func (r *Runtime) GetForUser(ctx context.Context, id, userID int64) (Job, error)
 	}
 	ownerID, ok := item.UserID()
 	if !ok || ownerID != userID {
-		return Job{}, river.ErrNotFound
+		return Job{}, ErrJobNotFound
 	}
 	return item, nil
 }
@@ -165,8 +175,7 @@ func (r *Runtime) StatisticsForUser(ctx context.Context, userID int64) (Statisti
 	if r == nil || r.pool == nil || userID <= 0 {
 		return Statistics{}, ErrRuntimeNotConfigured
 	}
-	jobTable := pgx.Identifier{r.schema, "river_job"}.Sanitize()
-	rows, err := r.pool.Query(ctx, "SELECT state::text, count(*) FROM "+jobTable+" WHERE args->>'user_id' = $1 GROUP BY state", strconv.FormatInt(userID, 10))
+	rows, err := r.pool.QueryContext(ctx, `SELECT state, count(*) FROM jobs WHERE CAST(json_extract(args, '$.user_id') AS INTEGER) = ? GROUP BY state`, userID)
 	if err != nil {
 		return Statistics{}, fmt.Errorf("job statistics for user: %w", err)
 	}
@@ -178,24 +187,7 @@ func (r *Runtime) StatisticsForUser(ctx context.Context, userID int64) (Statisti
 		if err := rows.Scan(&state, &count); err != nil {
 			return Statistics{}, fmt.Errorf("scan job statistics for user: %w", err)
 		}
-		switch rivertype.JobState(state) {
-		case rivertype.JobStateAvailable:
-			stats.Available = count
-		case rivertype.JobStateCancelled:
-			stats.Cancelled = count
-		case rivertype.JobStateCompleted:
-			stats.Completed = count
-		case rivertype.JobStateDiscarded:
-			stats.Discarded = count
-		case rivertype.JobStatePending:
-			stats.Pending = count
-		case rivertype.JobStateRetryable:
-			stats.Retryable = count
-		case rivertype.JobStateRunning:
-			stats.Running = count
-		case rivertype.JobStateScheduled:
-			stats.Scheduled = count
-		}
+		applyStat(&stats, state, count)
 	}
 	if err := rows.Err(); err != nil {
 		return Statistics{}, fmt.Errorf("iterate job statistics for user: %w", err)
@@ -203,91 +195,109 @@ func (r *Runtime) StatisticsForUser(ctx context.Context, userID int64) (Statisti
 	return stats, nil
 }
 
+func applyStat(stats *Statistics, state string, count int64) {
+	switch state {
+	case "available":
+		stats.Available = count
+	case "cancelled":
+		stats.Cancelled = count
+	case "completed":
+		stats.Completed = count
+	case "discarded":
+		stats.Discarded = count
+	case "pending":
+		stats.Pending = count
+	case "retryable":
+		stats.Retryable = count
+	case "running":
+		stats.Running = count
+	case "scheduled":
+		stats.Scheduled = count
+	}
+}
+
 func (r *Runtime) Statistics(ctx context.Context) (Statistics, error) {
-	if r == nil || r.client == nil {
+	if r == nil || r.pool == nil {
 		return Statistics{}, ErrRuntimeNotConfigured
 	}
-	counts, err := r.client.Driver().GetExecutor().JobCountByAllStates(ctx, &riverdriver.JobCountByAllStatesParams{Schema: r.schema})
+	rows, err := r.pool.QueryContext(ctx, `SELECT state, count(*) FROM jobs GROUP BY state`)
 	if err != nil {
 		return Statistics{}, fmt.Errorf("job statistics: %w", err)
 	}
-	return Statistics{
-		Available: int64(counts[rivertype.JobStateAvailable]),
-		Cancelled: int64(counts[rivertype.JobStateCancelled]),
-		Completed: int64(counts[rivertype.JobStateCompleted]),
-		Discarded: int64(counts[rivertype.JobStateDiscarded]),
-		Pending:   int64(counts[rivertype.JobStatePending]),
-		Retryable: int64(counts[rivertype.JobStateRetryable]),
-		Running:   int64(counts[rivertype.JobStateRunning]),
-		Scheduled: int64(counts[rivertype.JobStateScheduled]),
-	}, nil
+	defer rows.Close()
+	var stats Statistics
+	for rows.Next() {
+		var state string
+		var count int64
+		if err := rows.Scan(&state, &count); err != nil {
+			return Statistics{}, err
+		}
+		applyStat(&stats, state, count)
+	}
+	return stats, rows.Err()
 }
 
 func (r *Runtime) Cancel(ctx context.Context, id int64) (Job, error) {
-	if r == nil || r.client == nil {
+	if r == nil || r.pool == nil {
 		return Job{}, ErrRuntimeNotConfigured
 	}
-	row, err := r.client.JobCancel(ctx, id)
+	rec, err := r.cancelRecord(ctx, id)
 	if err != nil {
 		return Job{}, err
 	}
-	return jobFromRiver(row), nil
+	return jobFromRecord(rec), nil
 }
 
 func (r *Runtime) Retry(ctx context.Context, id int64) (Job, error) {
-	if r == nil || r.client == nil || r.pool == nil {
+	if r == nil || r.pool == nil {
 		return Job{}, ErrRuntimeNotConfigured
 	}
-	var row *rivertype.JobRow
-	err := pgx.BeginFunc(ctx, r.pool, func(tx pgx.Tx) error {
-		var err error
-		row, err = r.client.JobRetryTx(ctx, tx, id)
-		if err != nil || row.State == rivertype.JobStateRunning {
-			return err
-		}
-
-		jobTable := pgx.Identifier{r.schema, "river_job"}.Sanitize()
-		return tx.QueryRow(ctx,
-			"UPDATE "+jobTable+" SET metadata = metadata - 'cancel_attempted_at' WHERE id = $1 RETURNING metadata",
-			id,
-		).Scan(&row.Metadata)
-	})
+	rec, err := r.retryRecord(ctx, id)
 	if err != nil {
 		return Job{}, err
 	}
-	return jobFromRiver(row), nil
+	return jobFromRecord(rec), nil
 }
 
 func (r *Runtime) Delete(ctx context.Context, id int64) error {
-	if r == nil || r.client == nil {
+	if r == nil || r.pool == nil {
 		return ErrRuntimeNotConfigured
 	}
-	_, err := r.client.JobDelete(ctx, id)
-	return err
+	return r.deleteRecord(ctx, id)
 }
 
-func jobFromRiver(row *rivertype.JobRow) Job {
+func jobFromRecord(rec jobRecord) Job {
 	item := Job{
-		ID: row.ID, State: string(row.State), Attempt: row.Attempt, MaxAttempts: row.MaxAttempts,
-		AttemptedAt: row.AttemptedAt, CreatedAt: row.CreatedAt, FinalizedAt: row.FinalizedAt,
-		ScheduledAt: row.ScheduledAt, Priority: row.Priority, Kind: row.Kind, Queue: row.Queue,
+		ID: rec.ID, State: rec.State, Attempt: int(rec.Attempt), MaxAttempts: int(rec.MaxAttempts),
+		CreatedAt: timeValue(rec.CreatedAt), ScheduledAt: timeValue(rec.ScheduledAt),
+		Priority: int(rec.Priority), Kind: rec.Kind, Queue: rec.Queue,
 		Args: map[string]json.RawMessage{}, Metadata: map[string]json.RawMessage{},
-		AttemptedBy: append([]string(nil), row.AttemptedBy...), Tags: append([]string(nil), row.Tags...),
+		AttemptedBy: []string{}, Tags: []string{}, Output: json.RawMessage(rec.Output),
 	}
-	_ = json.Unmarshal(row.EncodedArgs, &item.Args)
-	_ = json.Unmarshal(row.Metadata, &item.Metadata)
-	item.Output = append(json.RawMessage(nil), row.Output()...)
-	item.Errors = make([]JobError, 0, len(row.Errors))
-	for _, attemptError := range row.Errors {
-		item.Errors = append(item.Errors, JobError{
-			Attempt: attemptError.Attempt,
-			At:      attemptError.At,
-			Error:   attemptError.Error,
-			Trace:   attemptError.Trace,
-		})
+	if rec.AttemptedAt.Valid {
+		t := rec.AttemptedAt.Time.UTC()
+		item.AttemptedAt = &t
+	}
+	if rec.FinalizedAt.Valid {
+		t := rec.FinalizedAt.Time.UTC()
+		item.FinalizedAt = &t
+	}
+	_ = json.Unmarshal([]byte(rec.Args), &item.Args)
+	_ = json.Unmarshal([]byte(rec.Metadata), &item.Metadata)
+	_ = json.Unmarshal([]byte(rec.Tags), &item.Tags)
+	if strings.TrimSpace(rec.Errors) != "" {
+		var entries []jobErrorEntry
+		if json.Unmarshal([]byte(rec.Errors), &entries) == nil {
+			for _, entry := range entries {
+				item.Errors = append(item.Errors, JobError{Attempt: entry.Attempt, At: entry.At, Error: entry.Error})
+			}
+		}
 	}
 	if len(item.Errors) > 0 {
 		item.LastError = item.Errors[len(item.Errors)-1].Error
+	}
+	if len(item.Output) == 0 {
+		item.Output = nil
 	}
 	return item
 }
@@ -295,6 +305,7 @@ func jobFromRiver(row *rivertype.JobRow) Job {
 func encodeCursor(id int64) string {
 	return base64.RawURLEncoding.EncodeToString([]byte(strconv.FormatInt(id, 10)))
 }
+
 func decodeCursor(cursor string) (int64, error) {
 	if strings.TrimSpace(cursor) == "" {
 		return 0, nil
@@ -308,4 +319,11 @@ func decodeCursor(cursor string) (int64, error) {
 		return 0, ErrInvalidCursor
 	}
 	return id, nil
+}
+
+func timeValue(value pgtype.Timestamptz) time.Time {
+	if value.Valid {
+		return value.Time.UTC()
+	}
+	return time.Time{}
 }

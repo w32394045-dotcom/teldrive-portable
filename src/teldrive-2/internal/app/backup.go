@@ -284,6 +284,16 @@ func (h *backupHandler) serveSettings(w http.ResponseWriter, r *http.Request, us
 				"The settings were saved, but the schedule could not be applied: "+err.Error())
 			return
 		}
+		// Turning automatic backup on triggers the first snapshot right away: the
+		// user just asked for this, and waiting a whole interval (possibly days)
+		// before the first upload would look like the switch did nothing.
+		if settings.Enabled && !current.Enabled && settings.OwnerUserID > 0 {
+			if job, err := h.scheduler.InsertBackup(r.Context(), settings.OwnerUserID); err != nil {
+				h.logger.Warn("backup.run.initial_queue_failed", "error", err)
+			} else {
+				h.logger.Info("backup.run.initial_queued", "job", job.ID, "owner", settings.OwnerUserID)
+			}
+		}
 		h.logger.Info("backup.settings.updated",
 			"enabled", settings.Enabled, "interval", settings.Interval,
 			"restore_mode", settings.RestoreMode, "owner", settings.OwnerUserID)

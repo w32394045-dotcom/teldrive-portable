@@ -50,9 +50,9 @@ func newRootCommand() *cobra.Command {
 		Short:         "Telegram-backed cloud storage server",
 		SilenceUsage:  true,
 		SilenceErrors: true,
-		// Running the binary with no subcommand is how the portable bundle is
-		// started: double-clicking teldrive.exe brings up the bundled PostgreSQL
-		// and the server, so the released folder needs exactly one entry point.
+		// Running the binary with no subcommand is how the portable build is started:
+		// double-clicking teldrive.exe starts the embedded SQLite-backed server and
+		// opens the browser, so the folder needs exactly one entry point.
 		RunE: func(cmd *cobra.Command, _ []string) error {
 			enableUTF8Console()
 			out := cmd.OutOrStdout()
@@ -62,14 +62,8 @@ func newRootCommand() *cobra.Command {
 				minimizeConsoleWindow()
 			}
 			err := launchBundled(cmd.Context(), out, quiet)
-			switch {
-			case errors.Is(err, errNotBundled):
-				writeLauncherHint(out, buildVersion())
-				pauseWhenDoubleClicked(os.Stdin, out)
-				return nil
-			case err != nil:
+			if err != nil {
 				fmt.Fprintf(cmd.ErrOrStderr(), "\n启动失败：%v\n", err)
-				fmt.Fprintln(out, "详细日志见 data\\initdb.log 与 data\\postgres.log。")
 				pauseWhenDoubleClicked(os.Stdin, out)
 				return err
 			}
@@ -94,6 +88,9 @@ func newRunCommand() *cobra.Command {
 			if err != nil {
 				return err
 			}
+			if err := ensureDataDirForCLI(&cfg); err != nil {
+				return err
+			}
 			// The vault, when this machine has one, replaces the secrets before
 			// any of them is read.
 			unlocked, err := app.UnlockVault(cmd.Context(), &cfg, nil)
@@ -105,7 +102,7 @@ func newRunCommand() *cobra.Command {
 				return err
 			}
 			slog.SetDefault(logger)
-			application, err := app.New(cmd.Context(), cfg, app.Dependencies{Logger: logger, Version: buildVersion(), VaultKey: unlocked.Key})
+			application, err := app.New(cmd.Context(), cfg, app.Dependencies{Logger: logger, Version: buildVersion(), VaultKey: unlocked.Key, Desktop: shellBridge{}})
 			if err != nil {
 				return fmt.Errorf("initialize TelDrive: %w", err)
 			}
@@ -133,6 +130,9 @@ func newCheckCommand() *cobra.Command {
 			if err != nil {
 				return err
 			}
+			if err := ensureDataDirForCLI(&cfg); err != nil {
+				return err
+			}
 			// Check the configuration the server will actually use, which means
 			// the sealed secrets rather than the plaintext they were copied from.
 			unlocked, err := app.UnlockVault(cmd.Context(), &cfg, nil)
@@ -144,7 +144,7 @@ func newCheckCommand() *cobra.Command {
 				return err
 			}
 			slog.SetDefault(logger)
-			application, err := app.New(cmd.Context(), cfg, app.Dependencies{Logger: logger, Version: buildVersion(), VaultKey: unlocked.Key})
+			application, err := app.New(cmd.Context(), cfg, app.Dependencies{Logger: logger, Version: buildVersion(), VaultKey: unlocked.Key, Desktop: shellBridge{}})
 			if err != nil {
 				return fmt.Errorf("initialize TelDrive: %w", err)
 			}

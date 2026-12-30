@@ -15,7 +15,6 @@ func sampleConfig() config.Config {
 	var cfg config.Config
 	cfg.Security.SigningKey = "plaintext-signing"
 	cfg.Security.DataKey = "plaintext-data"
-	cfg.Database.URL = "postgres://plaintext@127.0.0.1:5433/teldrive"
 	cfg.Encryption.Keys = map[int32]string{1: "plaintext-key-one"}
 	cfg.Encryption.ActiveKeyVersion = 1
 	return cfg
@@ -42,9 +41,6 @@ func TestApplyVaultSecretsReplacesEverySecret(t *testing.T) {
 	if cfg.Security.SigningKey != signing || cfg.Security.DataKey != data {
 		t.Fatalf("security secrets = %q/%q", cfg.Security.SigningKey, cfg.Security.DataKey)
 	}
-	if cfg.Database.URL != database {
-		t.Fatalf("database url = %q", cfg.Database.URL)
-	}
 	if len(cfg.Encryption.Keys) != 2 || cfg.Encryption.Keys[3] != "sealed-key-three" {
 		t.Fatalf("encryption keys = %v", cfg.Encryption.Keys)
 	}
@@ -66,7 +62,6 @@ func TestApplyVaultSecretsLeavesWhatTheVaultDoesNotCarry(t *testing.T) {
 		t.Fatal("the sealed value was not applied")
 	}
 	if cfg.Security.DataKey != before.Security.DataKey ||
-		cfg.Database.URL != before.Database.URL ||
 		cfg.Encryption.ActiveKeyVersion != before.Encryption.ActiveKeyVersion {
 		t.Fatalf("an unsealed field was touched: %+v", cfg)
 	}
@@ -209,7 +204,7 @@ func TestUnlockVaultWithKeyServesAShell(t *testing.T) {
 	if _, err := UnlockVault(context.Background(), &plain, nil); !errors.Is(err, vault.ErrLocked) {
 		t.Fatalf("UnlockVault without a key = %v, want ErrLocked", err)
 	}
-	if plain.Database.URL != "postgres://plaintext@127.0.0.1:5433/teldrive" {
+	if plain.Security.DataKey != sampleConfig().Security.DataKey {
 		t.Fatal("a refused start changed the configuration")
 	}
 

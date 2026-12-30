@@ -2,13 +2,12 @@ package app
 
 import (
 	"fmt"
+	tddb "github.com/tgdrive/teldrive/v2/internal/database"
 	"log/slog"
 	"strings"
 
 	"github.com/gotd/log/logslog"
 	"github.com/gotd/td/telegram"
-	"github.com/jackc/pgx/v5/pgxpool"
-
 	"github.com/tgdrive/teldrive/v2/internal/authn"
 	"github.com/tgdrive/teldrive/v2/internal/botgateway"
 	"github.com/tgdrive/teldrive/v2/internal/bots"
@@ -72,7 +71,7 @@ func newRemoteTelegramFactory(cfg config.Config, logger *slog.Logger) (*telegram
 	return factory, nil
 }
 
-func buildTelegramComponents(cfg config.Config, pool *pgxpool.Pool, cipher *secureblob.Cipher, logger *slog.Logger, injected telegramstore.Storage, globalCache cache.Cacher) (telegramComponents, error) {
+func buildTelegramComponents(cfg config.Config, pool *tddb.Pool, cipher *secureblob.Cipher, logger *slog.Logger, injected telegramstore.Storage, globalCache cache.Cacher) (telegramComponents, error) {
 	switch strings.ToLower(strings.TrimSpace(cfg.Telegram.Backend)) {
 	case "filesystem":
 		root, err := expandHomePath(cfg.Telegram.LocalRoot)

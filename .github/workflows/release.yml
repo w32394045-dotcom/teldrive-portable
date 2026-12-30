@@ -1,12 +1,11 @@
-name: build-windows-bundle
+name: release-windows
 
-# 在 GitHub 的 Windows runner 上从源码编译 Teldrive Portable 并打包。
-# 产物里 config.toml 用占位符密钥，用户首次启动时自动生成自己的随机密钥，
-# 因此这个公开包不含任何人的真实 signing-key / data-key。
-#
-# 触发方式：
-#   * push 一个 v* tag  -> 构建 + 创建 Release（说明取自 .github/release-notes.md）并附上 zip
-#   * Actions 页面手动运行 -> 只构建，产物在 Artifacts 里
+# Build Teldrive v3 on a Windows runner and publish two packages:
+#   * teldrive-2-win64.zip          portable green zip (single teldrive.exe)
+#   * Teldrive-Setup-<version>.exe  Inno Setup installer (per-user, no admin)
+#   * SHA256SUMS                    checksums for both
+# Trigger: push a v* tag (creates a GitHub Release with .github/release-notes.md)
+# or run manually from the Actions page (artifacts only).
 
 on:
   push:
@@ -17,12 +16,10 @@ permissions:
   contents: write
 
 jobs:
-  bundle:
+  release:
     runs-on: windows-latest
     env:
       PLAYWRIGHT_SKIP_BROWSER_DOWNLOAD: "1"
-      BUN_INSTALL: "${{ github.workspace }}/.bun"
-      PG_VERSION: "17.11.0"
       BUNDLE: "dist/teldrive-2-win64"
       ZIP: "dist/teldrive-2-win64.zip"
     steps:
@@ -39,93 +36,121 @@ jobs:
         with:
           bun-version: 1.4.2
 
-      - name: Build UI
+      - name: Build web UI (embedded into teldrive.exe)
         working-directory: src/teldrive-2/ui
         run: |
           bun install --frozen-lockfile --no-progress
           bun run build
 
-      - name: Build teldrive.exe and teldrive-gui.exe (they embed ui/dist)
+      - name: Vet and run short tests
+        working-directory: src/teldrive-2
+        env:
+          CGO_ENABLED: "0"
+        run: |
+          go build ./...
+          go vet ./internal/... ./cmd/...
+          go test -count=1 -short ./...
+
+      - name: Build teldrive.exe (single entry point, no GUI, no PostgreSQL)
         working-directory: src/teldrive-2
         shell: pwsh
         run: |
           $version = if ($env:GITHUB_REF_TYPE -eq 'tag') { $env:GITHUB_REF_NAME } else { 'dev' }
           $date = (Get-Date).ToUniversalTime().ToString('yyyy-MM-ddTHH:mm:ssZ')
-          New-Item -ItemType Directory -Force -Path (Join-Path $env:GITHUB_WORKSPACE $env:BUNDLE) | Out-Null
-          $out = Join-Path $env:GITHUB_WORKSPACE "$env:BUNDLE/teldrive.exe"
+          $bundle = Join-Path $env:GITHUB_WORKSPACE $env:BUNDLE
+          New-Item -ItemType Directory -Force -Path $bundle | Out-Null
+          $out = Join-Path $bundle 'teldrive.exe'
           $env:CGO_ENABLED = '0'
           go version
           go build -trimpath -ldflags "-s -w -X main.version=$version -X main.commit=$env:GITHUB_SHA -X main.date=$date" -o $out ./cmd/teldrive
           & $out version
-          # The shell is the entry point people actually double-click, so it is a
-          # GUI-subsystem binary: -H=windowsgui is what keeps a console window
-          # from appearing behind the tray icon.
-          $gui = Join-Path $env:GITHUB_WORKSPACE "$env:BUNDLE/teldrive-gui.exe"
-          go build -trimpath -ldflags "-s -w -H=windowsgui -X main.version=$version -X main.commit=$env:GITHUB_SHA -X main.date=$date" -o $gui ./cmd/teldrive-gui
-          Get-Item $out, $gui | Select-Object Name, @{n='MB';e={[math]::Round($_.Length/1MB,1)}}
+          Get-Item $out | Select-Object Name, @{n='MB';e={[math]::Round($_.Length/1MB,1)}}
 
-      - name: Fetch portable PostgreSQL (windows x86_64)
-        shell: pwsh
-        run: |
-          $jar = "embedded-postgres-binaries-windows-amd64-$env:PG_VERSION.jar"
-          $url = "https://repo1.maven.org/maven2/io/zonky/test/postgres/embedded-postgres-binaries-windows-amd64/$env:PG_VERSION/$jar"
-          Invoke-WebRequest -Uri $url -OutFile "$env:RUNNER_TEMP/pg.jar"
-          Copy-Item "$env:RUNNER_TEMP/pg.jar" "$env:RUNNER_TEMP/pg.zip"
-          New-Item -ItemType Directory -Force -Path "$env:RUNNER_TEMP/pgjar" | Out-Null
-          tar -xf "$env:RUNNER_TEMP/pg.zip" -C "$env:RUNNER_TEMP/pgjar"
-          $txz = (Get-ChildItem "$env:RUNNER_TEMP/pgjar" -Filter *.txz | Select-Object -First 1).FullName
-          New-Item -ItemType Directory -Force -Path "$env:BUNDLE/pgsql" | Out-Null
-          python -c "import tarfile,sys; tarfile.open(sys.argv[1],'r:xz').extractall(sys.argv[2])" $txz "$env:BUNDLE/pgsql"
-          Get-ChildItem "$env:BUNDLE/pgsql" | Select-Object -First 6 Name
-
-      - name: Generate launcher files and zip
+      - name: Portable bundle + zip
         shell: pwsh
         run: |
           python tools/make_bundle.py $env:BUNDLE --public
           python tools/make_zip.py $env:BUNDLE $env:ZIP
-          Get-Item $env:ZIP | Select-Object Name, @{n='MB';e={[math]::Round($_.Length/1MB,1)}}
+          python tools/verify_bundle.py $env:ZIP
 
-      - name: Verify bundle (complete + no real keys)
-        run: python tools/verify_bundle.py ${{ env.ZIP }}
+      - name: Install Inno Setup
+        shell: pwsh
+        run: |
+          function Find-Iscc {
+            $roots = @("C:\Program Files (x86)", "C:\Program Files")
+            Get-ChildItem $roots -Filter ISCC.exe -Recurse -ErrorAction SilentlyContinue |
+              Where-Object { $_.FullName -match 'Inno Setup' } |
+              Select-Object -First 1 -ExpandProperty FullName
+          }
+          $iscc = Find-Iscc
+          if (-not $iscc) {
+            choco install innosetup -y --no-progress
+            $iscc = Find-Iscc
+          }
+          if (-not $iscc) { throw "ISCC.exe not found after installing Inno Setup" }
+          Write-Host "ISCC: $iscc"
 
-      - name: Upload artifact
+      - name: Build Setup installer
+        shell: pwsh
+        run: |
+          $version = if ($env:GITHUB_REF_TYPE -eq 'tag') { $env:GITHUB_REF_NAME } else { 'dev' }
+          $ver = $version.TrimStart('v')
+          if ($ver -eq 'dev') { $ver = '0.0.0-dev' }
+          $dist = Join-Path $env:GITHUB_WORKSPACE 'dist'
+          $exe = (Join-Path $env:GITHUB_WORKSPACE "$env:BUNDLE\teldrive.exe") -replace '\\','/'
+          $out = $dist -replace '\\','/'
+          $iscc = Get-ChildItem @("C:\Program Files (x86)", "C:\Program Files") -Filter ISCC.exe -Recurse -ErrorAction SilentlyContinue |
+            Where-Object { $_.FullName -match 'Inno Setup' } | Select-Object -First 1 -ExpandProperty FullName
+          if (-not $iscc) { throw "ISCC.exe not found" }
+          & $iscc "/DVersion=$ver" "/DSourceExe=$exe" "/DOutputDir=$out" "tools\installer\teldrive.iss"
+          if ($LASTEXITCODE -ne 0) { throw "ISCC failed with $LASTEXITCODE" }
+          $setup = Join-Path $dist "Teldrive-Setup-$ver.exe"
+          if (-not (Test-Path $setup)) { throw "Setup not produced: $setup" }
+          Get-Item $setup | Select-Object Name, @{n='MB';e={[math]::Round($_.Length/1MB,1)}}
+
+      - name: Checksums (SHA256SUMS)
+        shell: pwsh
+        run: |
+          Set-Location (Join-Path $env:GITHUB_WORKSPACE 'dist')
+          $lines = @()
+          foreach ($file in Get-ChildItem -File | Where-Object { $_.Name -eq 'teldrive-2-win64.zip' -or $_.Name -like 'Teldrive-Setup-*.exe' } | Sort-Object Name) {
+            $hash = (Get-FileHash -Algorithm SHA256 $file.FullName).Hash.ToLower()
+            $lines += "$hash  $($file.Name)"
+          }
+          $lines | Set-Content -Encoding ascii SHA256SUMS
+          Get-Content SHA256SUMS
+
+      - name: Upload workflow artifacts
         uses: actions/upload-artifact@v4
         with:
-          name: teldrive-2-win64
-          path: ${{ env.ZIP }}
+          name: teldrive-v3-windows
+          path: |
+            dist/teldrive-2-win64.zip
+            dist/Teldrive-Setup-*.exe
+            dist/SHA256SUMS
           if-no-files-found: error
 
-      - name: Diagnose token and repo
+      - name: Publish GitHub Release
         if: github.ref_type == 'tag'
         shell: pwsh
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
           GH_REPO: ${{ github.repository }}
         run: |
-          gh --version
-          gh api "repos/$env:GH_REPO" --jq '{private, permissions}' 2>&1
-          gh auth status 2>&1
-
-      - name: Publish release asset
-        if: github.ref_type == 'tag'
-        shell: pwsh
-        env:
-          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-          GH_REPO: ${{ github.repository }}
-        run: |
-          $ErrorActionPreference = 'Continue'
           $tag = $env:GITHUB_REF_NAME
           $notes = Join-Path $env:GITHUB_WORKSPACE ".github/release-notes.md"
-          Write-Host "publishing $tag (asset $env:ZIP)"
+          Write-Host "publishing $tag"
           gh release view $tag --json tagName --jq .tagName 2>&1 | Out-Host
           if ($LASTEXITCODE -ne 0) {
             if (Test-Path $notes) {
-              gh release create $tag --title "Teldrive Portable $tag" --notes-file $notes
+              gh release create $tag --title "Teldrive $tag" --notes-file $notes
             } else {
-              gh release create $tag --title "Teldrive Portable $tag" --generate-notes
+              gh release create $tag --title "Teldrive $tag" --generate-notes
             }
             if ($LASTEXITCODE -ne 0) { Write-Error "gh release create failed ($LASTEXITCODE)"; exit 1 }
           }
-          gh release upload $tag $env:ZIP --clobber
+          $assets = @("dist/teldrive-2-win64.zip", "dist/SHA256SUMS")
+          $assets += (Get-ChildItem dist -Filter "Teldrive-Setup-*.exe" | ForEach-Object { $_.FullName })
+          gh release upload $tag @assets --clobber
           if ($LASTEXITCODE -ne 0) { Write-Error "gh release upload failed ($LASTEXITCODE)"; exit 1 }
           gh release view $tag --json assets --jq '.assets[] | "\(.name) \(.size) bytes"'

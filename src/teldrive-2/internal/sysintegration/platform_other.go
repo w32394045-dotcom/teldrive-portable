@@ -24,3 +24,5 @@ func (platformRegistry) ReadDWORD(string, string, string) (uint32, bool)  { retu
 func (platformRegistry) ReadString(string, string, string) (string, bool) { return "", false }
 func (platformRegistry) WriteString(string, string, string, string) error { return ErrUnsupported }
 func (platformRegistry) DeleteValue(string, string, string) error         { return ErrUnsupported }
+
+func processElevated() bool { return false }

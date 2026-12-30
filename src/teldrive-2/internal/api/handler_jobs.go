@@ -11,9 +11,6 @@ import (
 
 	"github.com/go-faster/jx"
 	"github.com/google/uuid"
-	"github.com/riverqueue/river"
-	"github.com/riverqueue/river/rivertype"
-
 	"github.com/tgdrive/teldrive/v2/internal/api/gen"
 	"github.com/tgdrive/teldrive/v2/internal/jobs"
 )
@@ -347,7 +344,7 @@ func (h *Handler) ResumeJobQueue(ctx context.Context, params gen.ResumeJobQueueP
 func parseJobID(value string) (int64, error) {
 	id, err := strconv.ParseInt(value, 10, 64)
 	if err != nil || id <= 0 {
-		return 0, river.ErrNotFound
+		return 0, jobs.ErrJobNotFound
 	}
 	return id, nil
 }
@@ -362,10 +359,10 @@ func isActiveJobState(state string) bool {
 }
 
 func mapJobError(err error) error {
-	if errors.Is(err, river.ErrNotFound) {
+	if errors.Is(err, jobs.ErrJobNotFound) {
 		return problem(http.StatusNotFound, "not_found", "job was not found", err)
 	}
-	if errors.Is(err, rivertype.ErrJobRunning) {
+	if errors.Is(err, jobs.ErrJobRunning) {
 		return problem(http.StatusConflict, "job_running", "running jobs cannot be deleted", err)
 	}
 	return mapServiceError(err)

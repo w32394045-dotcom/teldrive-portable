@@ -4,14 +4,11 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
-	"net/http"
-
-	"github.com/divyam234/riverpro"
 	"github.com/go-faster/jx"
-	"github.com/riverqueue/river"
-
 	"github.com/tgdrive/teldrive/v2/internal/api/gen"
+	tddb "github.com/tgdrive/teldrive/v2/internal/database"
 	"github.com/tgdrive/teldrive/v2/internal/jobs"
+	"net/http"
 )
 
 func (h *Handler) ListPeriodicJobs(ctx context.Context) (gen.ListPeriodicJobsRes, error) {
@@ -128,10 +125,10 @@ func jsonRawMap[T ~map[string]jx.Raw](input T) map[string]json.RawMessage {
 }
 
 func mapPeriodicJobError(err error) error {
-	if errors.Is(err, riverpro.ErrPeriodicJobAlreadyExists) {
+	if tddb.IsUniqueViolation(err) {
 		return problem(http.StatusConflict, "already_exists", "periodic job already exists", err)
 	}
-	if errors.Is(err, river.ErrNotFound) {
+	if errors.Is(err, jobs.ErrJobNotFound) {
 		return problem(http.StatusNotFound, "not_found", "periodic job was not found", err)
 	}
 	return mapServiceError(err)

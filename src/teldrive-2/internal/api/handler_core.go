@@ -468,7 +468,7 @@ func (h *Handler) ListUploadParts(ctx context.Context, params gen.ListUploadPart
 	}
 	response := gen.ListUploadPartsOK{Items: items}
 	if len(parts) == int(input.Limit) && len(parts) > 0 {
-		response.NextCursor = encodeCursor(partCursor{PartNo: parts[len(parts)-1].PartNo})
+		response.NextCursor = encodeCursor(partCursor{PartNo: int32(parts[len(parts)-1].PartNo)})
 	}
 	return &response, nil
 }

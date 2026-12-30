@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	tddb "github.com/tgdrive/teldrive/v2/internal/database"
 	"io"
 	"math"
 	"mime"
@@ -22,10 +23,7 @@ import (
 	"time"
 
 	"github.com/google/uuid"
-	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgtype"
-	"github.com/jackc/pgx/v5/pgxpool"
-	"github.com/riverqueue/river"
 	"golang.org/x/sync/errgroup"
 
 	"github.com/tgdrive/teldrive/v2/internal/catalog"
@@ -78,8 +76,8 @@ type UploadBatchArgs struct {
 }
 
 func (UploadBatchArgs) Kind() string { return UploadBatchKind }
-func (UploadBatchArgs) InsertOpts() river.InsertOpts {
-	return river.InsertOpts{Queue: UploadQueue, MaxAttempts: 3}
+func (UploadBatchArgs) InsertOpts() InsertOpts {
+	return InsertOpts{Queue: UploadQueue, MaxAttempts: 3}
 }
 
 type UploadFileSource struct {
@@ -106,12 +104,12 @@ type UploadSourceArgs struct {
 }
 
 func (UploadSourceArgs) Kind() string { return UploadSourceKind }
-func (UploadSourceArgs) InsertOpts() river.InsertOpts {
-	return river.InsertOpts{Queue: UploadQueue, MaxAttempts: 5, UniqueOpts: river.UniqueOpts{ByArgs: true}}
+func (UploadSourceArgs) InsertOpts() InsertOpts {
+	return InsertOpts{Queue: UploadQueue, MaxAttempts: 5, UniqueOpts: UniqueOpts{ByArgs: true}}
 }
 
 type UploadBatchWorker struct {
-	river.WorkerDefaults[UploadBatchArgs]
+	WorkerDefaults[UploadBatchArgs]
 	httpClient       *http.Client
 	catalog          *catalog.Service
 	localImportRoots []string
@@ -128,9 +126,9 @@ func NewUploadBatchWorker(httpClient *http.Client, catalogService *catalog.Servi
 	return &UploadBatchWorker{httpClient: httpClient, catalog: catalogService, localImportRoots: roots}
 }
 
-func (w *UploadBatchWorker) Timeout(*river.Job[UploadBatchArgs]) time.Duration { return time.Hour }
+func (w *UploadBatchWorker) Timeout(*Task[UploadBatchArgs]) time.Duration { return time.Hour }
 
-func (w *UploadBatchWorker) Work(ctx context.Context, job *river.Job[UploadBatchArgs]) error {
+func (w *UploadBatchWorker) Work(ctx context.Context, job *Task[UploadBatchArgs]) error {
 	if job.Args.UserID <= 0 || len(job.Args.Sources) == 0 {
 		return errInvalidUploadSource
 	}
@@ -138,7 +136,7 @@ func (w *UploadBatchWorker) Work(ctx context.Context, job *river.Job[UploadBatch
 	if err != nil {
 		return err
 	}
-	client, err := river.ClientFromContextSafely[pgx.Tx](ctx)
+	client, err := taskContextFrom(ctx)
 	if err != nil {
 		return fmt.Errorf("get River client: %w", err)
 	}
@@ -162,7 +160,7 @@ func (w *UploadBatchWorker) Work(ctx context.Context, job *river.Job[UploadBatch
 		return fmt.Errorf("%w: invalid batch id", errInvalidUploadSource)
 	}
 	index := 0
-	insertParams := make([]river.InsertManyParams, 0)
+	insertParams := make([]InsertManyParams, 0)
 	for _, source := range job.Args.Sources {
 		files, err := w.expand(ctx, source, job.Args.Headers, filter)
 		if err != nil {
@@ -170,7 +168,7 @@ func (w *UploadBatchWorker) Work(ctx context.Context, job *river.Job[UploadBatch
 		}
 		for _, file := range files {
 			args := UploadSourceArgs{BatchID: batchID, SourceIndex: index, UserID: job.Args.UserID, ParentID: parentID, Source: file, PartConcurrency: partConcurrency, ChunkSize: chunkSize, Encryption: job.Args.Encryption}
-			insertParams = append(insertParams, river.InsertManyParams{Args: args})
+			insertParams = append(insertParams, InsertManyParams{Args: args})
 			index++
 		}
 	}
@@ -242,8 +240,8 @@ func (w *UploadBatchWorker) expand(ctx context.Context, source UploadSource, def
 }
 
 type UploadSourceWorker struct {
-	river.WorkerDefaults[UploadSourceArgs]
-	pool             *pgxpool.Pool
+	WorkerDefaults[UploadSourceArgs]
+	pool             *tddb.Pool
 	queries          *sqlcgen.Queries
 	catalog          *catalog.Service
 	uploads          *uploads.Service
@@ -252,18 +250,18 @@ type UploadSourceWorker struct {
 	activeKeyVersion int32
 }
 
-func NewUploadSourceWorker(pool *pgxpool.Pool, catalogService *catalog.Service, uploadService *uploads.Service, pipeline *transfer.Pipeline, httpClient *http.Client, activeKeyVersion int32) *UploadSourceWorker {
+func NewUploadSourceWorker(pool *tddb.Pool, catalogService *catalog.Service, uploadService *uploads.Service, pipeline *transfer.Pipeline, httpClient *http.Client, activeKeyVersion int32) *UploadSourceWorker {
 	if httpClient == nil {
 		httpClient = NewUploadHTTPClient()
 	}
 	return &UploadSourceWorker{pool: pool, queries: sqlcgen.New(pool), catalog: catalogService, uploads: uploadService, pipeline: pipeline, httpClient: httpClient, activeKeyVersion: activeKeyVersion}
 }
 
-func (w *UploadSourceWorker) Timeout(*river.Job[UploadSourceArgs]) time.Duration {
+func (w *UploadSourceWorker) Timeout(*Task[UploadSourceArgs]) time.Duration {
 	return 24 * time.Hour
 }
 
-func (w *UploadSourceWorker) Work(ctx context.Context, job *river.Job[UploadSourceArgs]) error {
+func (w *UploadSourceWorker) Work(ctx context.Context, job *Task[UploadSourceArgs]) error {
 	if w == nil || w.pool == nil || w.catalog == nil || w.uploads == nil || w.pipeline == nil || job.Args.UserID <= 0 {
 		return ErrRuntimeNotConfigured
 	}
@@ -277,7 +275,7 @@ func (w *UploadSourceWorker) Work(ctx context.Context, job *river.Job[UploadSour
 	if err != nil {
 		return err
 	}
-	client, _ := river.ClientFromContextSafely[pgx.Tx](ctx)
+	client, _ := taskContextFrom(ctx)
 	parentID, err := parseOptionalUUID(job.Args.ParentID)
 	if err != nil {
 		return err
@@ -302,11 +300,11 @@ func (w *UploadSourceWorker) Work(ctx context.Context, job *river.Job[UploadSour
 		if existing.Size.Valid && existing.Size.Int64 == job.Args.Source.Size && job.Args.Source.HasModTime && modTimesEqual(existing.ModTime.Time, job.Args.Source.ModTime) && existing.MimeType.Valid && existing.MimeType.String == job.Args.Source.MIMEType {
 			output := UploadSourceOutput{Path: job.Args.Source.DestinationPath, SourceType: job.Args.Source.Type, Stage: "skipped", Reason: "destination_matches", Progress: 100, TotalBytes: job.Args.Source.Size, UpdatedAt: time.Now().UTC()}
 			if client != nil && job.JobRow != nil {
-				return river.RecordOutput(ctx, output)
+				return recordOutput(ctx, output)
 			}
 			return nil
 		}
-	} else if !errors.Is(err, pgx.ErrNoRows) {
+	} else if !errors.Is(err, tddb.ErrNoRows) {
 		return fmt.Errorf("resolve upload destination: %w", err)
 	}
 
@@ -435,7 +433,7 @@ type UploadSourceOutput struct {
 }
 
 type uploadProgressTracker struct {
-	client      *river.Client[pgx.Tx]
+	client      *jobExecution
 	jobID       int64
 	output      UploadSourceOutput
 	started     time.Time
@@ -446,7 +444,7 @@ type uploadProgressTracker struct {
 	mu          sync.Mutex
 }
 
-func newUploadProgressTracker(client *river.Client[pgx.Tx], jobID int64, uploadID uuid.UUID, source UploadFileSource, chunkSize int64, concurrency, totalParts int, stored map[int32]int64) *uploadProgressTracker {
+func newUploadProgressTracker(client *jobExecution, jobID int64, uploadID uuid.UUID, source UploadFileSource, chunkSize int64, concurrency, totalParts int, stored map[int32]int64) *uploadProgressTracker {
 	now := time.Now().UTC()
 	tracker := &uploadProgressTracker{client: client, jobID: jobID, started: now, output: UploadSourceOutput{UploadID: uploadID.String(), Path: source.DestinationPath, SourceType: source.Type, TotalBytes: source.Size, TotalParts: totalParts, ChunkSize: chunkSize, PartConcurrency: concurrency, StartedAt: now}}
 	for _, size := range stored {
@@ -489,12 +487,12 @@ func (t *uploadProgressTracker) update(ctx context.Context, stage string, termin
 		if t.client == nil {
 			return nil
 		}
-		return river.RecordOutput(ctx, t.output)
+		return recordOutput(ctx, t.output)
 	}
 	if t.client == nil || t.jobID <= 0 {
 		return nil
 	}
-	_, err := t.client.JobUpdate(ctx, t.jobID, &river.JobUpdateParams{Output: t.output})
+	_, err := t.client.JobUpdate(ctx, t.jobID, &JobUpdateParams{Output: t.output})
 	return err
 }
 
@@ -563,7 +561,7 @@ func resumableStoredParts(parts []*sqlcgen.UploadPart, totalSize, partSize int64
 		if offset < 0 || offset >= totalSize || part.PlainSize != min(partSize, totalSize-offset) {
 			return nil, false
 		}
-		stored[part.PartNo] = part.PlainSize
+		stored[int32(part.PartNo)] = part.PlainSize
 	}
 	return stored, true
 }
@@ -586,7 +584,7 @@ func (w *UploadSourceWorker) ensureFolders(ctx context.Context, userID int64, pa
 			continue
 		}
 		id, err := w.queries.ResolveActiveChildFolder(ctx, sqlcgen.ResolveActiveChildFolderParams{UserID: userID, ParentID: dbtypes.OptionalUUID(parentID), Name: name})
-		if errors.Is(err, pgx.ErrNoRows) {
+		if errors.Is(err, tddb.ErrNoRows) {
 			folder, createErr := w.catalog.CreateFolder(ctx, catalog.CreateFolderInput{UserID: userID, ParentID: parentID, Name: name})
 			if errors.Is(createErr, catalog.ErrConflict) {
 				id, err = w.queries.ResolveActiveChildFolder(ctx, sqlcgen.ResolveActiveChildFolderParams{UserID: userID, ParentID: dbtypes.OptionalUUID(parentID), Name: name})
