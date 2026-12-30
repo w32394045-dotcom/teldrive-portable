@@ -34,10 +34,11 @@ import (
 )
 
 type Problem struct {
-	Status  int
-	Code    string
-	Message string
-	Cause   error
+	Status     int
+	Code       string
+	Message    string
+	Cause      error
+	RetryAfter int // seconds; written as the Retry-After header when > 0
 }
 
 func (p *Problem) Error() string {
@@ -62,6 +63,24 @@ func mapServiceError(err error) error {
 	switch {
 	case errors.Is(err, context.DeadlineExceeded):
 		return problem(http.StatusGatewayTimeout, "request_timeout", "request timed out", err)
+	case errors.Is(err, authn.ErrLoginRateLimited):
+		retryAfter := 0
+		var limitErr *authn.LoginRateLimitError
+		if errors.As(err, &limitErr) && limitErr.RetryAfter > 0 {
+			retryAfter = int(limitErr.RetryAfter.Seconds())
+			if retryAfter < 1 {
+				retryAfter = 1
+			}
+		}
+		return &Problem{
+			Status:     http.StatusTooManyRequests,
+			Code:       "login_rate_limited",
+			Message:    "Telegram is temporarily limiting login attempts. Wait before trying again; do not repeatedly request a code.",
+			Cause:      err,
+			RetryAfter: retryAfter,
+		}
+	case errors.Is(err, authn.ErrCodeInvalid):
+		return problem(http.StatusUnprocessableEntity, "telegram_code_invalid", "The Telegram login code is incorrect or has expired. Request a new code and try again.", err)
 	case errors.Is(err, authn.ErrPasswordInvalid):
 		return problem(http.StatusUnauthorized, "telegram_password_invalid", "Telegram two-step password is invalid", err)
 	case errors.Is(err, ErrUnauthenticated), errors.Is(err, authn.ErrInvalidCredential), errors.Is(err, authn.ErrUserNotAllowed):
@@ -88,7 +107,7 @@ func mapServiceError(err error) error {
 		return problem(http.StatusRequestedRangeNotSatisfiable, "range_not_satisfiable", "requested byte range is not satisfiable", err)
 	case errors.Is(err, uploads.ErrHashMismatch), errors.Is(err, transfer.ErrChecksumMismatch):
 		return problem(http.StatusUnprocessableEntity, "hash_mismatch", "content hash does not match", err)
-	case errors.Is(err, catalog.ErrInvalidName), errors.Is(err, catalog.ErrInvalidParent), errors.Is(err, catalog.ErrInvalidOwner), errors.Is(err, uploads.ErrInvalidInput), errors.Is(err, uploads.ErrInvalidParent), errors.Is(err, uploads.ErrInvalidChannel), errors.Is(err, uploads.ErrUnsupportedConflictPolicy), errors.Is(err, transfer.ErrInvalidUpload), errors.Is(err, transfer.ErrInvalidDownload), errors.Is(err, authn.ErrInvalidInput), errors.Is(err, authn.ErrCodeInvalid), errors.Is(err, bots.ErrInvalidInput), errors.Is(err, bots.ErrNotBot), errors.Is(err, shares.ErrInvalidInput), errors.Is(err, fileops.ErrInvalidInput):
+	case errors.Is(err, catalog.ErrInvalidName), errors.Is(err, catalog.ErrInvalidParent), errors.Is(err, catalog.ErrInvalidOwner), errors.Is(err, uploads.ErrInvalidInput), errors.Is(err, uploads.ErrInvalidParent), errors.Is(err, uploads.ErrInvalidChannel), errors.Is(err, uploads.ErrUnsupportedConflictPolicy), errors.Is(err, transfer.ErrInvalidUpload), errors.Is(err, transfer.ErrInvalidDownload), errors.Is(err, authn.ErrInvalidInput), errors.Is(err, bots.ErrInvalidInput), errors.Is(err, bots.ErrNotBot), errors.Is(err, shares.ErrInvalidInput), errors.Is(err, fileops.ErrInvalidInput):
 		return problem(http.StatusUnprocessableEntity, "invalid_request", "request is invalid", err)
 	default:
 		return problem(http.StatusInternalServerError, "internal_error", "request failed", err)
@@ -145,6 +164,9 @@ func ErrorHandler(ctx context.Context, w http.ResponseWriter, _ *http.Request, e
 		}
 		if p.Message != "" {
 			message = p.Message
+		}
+		if p.RetryAfter > 0 {
+			w.Header().Set("Retry-After", strconv.Itoa(p.RetryAfter))
 		}
 	}
 	if status >= http.StatusInternalServerError {

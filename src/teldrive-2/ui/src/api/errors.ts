@@ -99,6 +99,24 @@ export function invalidResponse(
 
 export function userMessage(error: unknown): string {
   const normalized = normalizeApiError(error);
+  if (normalized.code === "login_rate_limited") {
+    const seconds = normalized.retryAfterSeconds ?? 0;
+    if (seconds > 0) {
+      const minutes = Math.max(1, Math.ceil(seconds / 60));
+      return t("Telegram is limiting login attempts. Wait {{minutes}} minute(s) before trying again.", {
+        minutes,
+      });
+    }
+    return t(
+      "Telegram is limiting login attempts. Wait several minutes before trying again, and do not click send repeatedly.",
+    );
+  }
+  if (normalized.code === "telegram_code_invalid") {
+    return t("The Telegram login code is incorrect or has expired. Request a new code and try again.");
+  }
+  if (normalized.code === "telegram_password_invalid") {
+    return t("That password was not accepted. Try again.");
+  }
   switch (normalized.status) {
     case 0:
       return t("Teldrive could not reach the server. Check your connection and try again.");

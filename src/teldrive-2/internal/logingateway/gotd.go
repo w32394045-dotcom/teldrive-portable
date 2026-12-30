@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"strconv"
 	"strings"
 	"time"
 
@@ -74,7 +75,7 @@ func (g *GotdTelegramLogin) Start(ctx context.Context, phone string) (authn.Logi
 		}
 		return nil
 	}); err != nil {
-		return authn.LoginStep{}, fmt.Errorf("send Telegram login code: %w", err)
+		return authn.LoginStep{}, fmt.Errorf("send Telegram login code: %w", normalizeTelegramLoginError(err))
 	}
 	state, err := encodeLoginState(memory, codeHash)
 	if err != nil {
@@ -95,7 +96,7 @@ func (g *GotdTelegramLogin) StartQR(ctx context.Context) (authn.LoginStep, error
 		result, exportErr = g.exportQR(runCtx, client)
 		return exportErr
 	}); err != nil {
-		return authn.LoginStep{}, fmt.Errorf("start Telegram QR login: %w", err)
+		return authn.LoginStep{}, fmt.Errorf("start Telegram QR login: %w", normalizeTelegramLoginError(err))
 	}
 	if result.User != nil {
 		return completeLoginStep(memory, result.User)
@@ -125,7 +126,7 @@ func (g *GotdTelegramLogin) PollQR(ctx context.Context, encodedState []byte) (au
 		result, exportErr = g.exportQR(runCtx, client)
 		return exportErr
 	}); err != nil {
-		return authn.LoginStep{}, fmt.Errorf("poll Telegram QR login: %w", err)
+		return authn.LoginStep{}, fmt.Errorf("poll Telegram QR login: %w", normalizeTelegramLoginError(err))
 	}
 	if result.User != nil {
 		return completeLoginStep(memory, result.User)
@@ -258,7 +259,7 @@ func (g *GotdTelegramLogin) VerifyCode(ctx context.Context, phone string, encode
 		return authn.LoginStep{State: next, PasswordRequired: true}, nil
 	}
 	if err != nil {
-		return authn.LoginStep{}, fmt.Errorf("verify Telegram login code: %w", err)
+		return authn.LoginStep{}, fmt.Errorf("verify Telegram login code: %w", normalizeTelegramLoginError(err))
 	}
 	return completeLoginStep(memory, user)
 }
@@ -284,9 +285,47 @@ func (g *GotdTelegramLogin) VerifyPassword(ctx context.Context, encodedState []b
 		return err
 	})
 	if err != nil {
-		return authn.LoginStep{}, fmt.Errorf("verify Telegram password: %w", err)
+		return authn.LoginStep{}, fmt.Errorf("verify Telegram password: %w", normalizeTelegramLoginError(err))
 	}
 	return completeLoginStep(memory, user)
+}
+
+// normalizeTelegramLoginError turns the two Telegram answers that mean "slow
+// down" into a typed authn.ErrLoginRateLimited. Everything else is returned
+// unchanged so the API still maps wrong codes and wrong passwords precisely.
+//
+//	PHONE_PASSWORD_FLOOD (406): too many code requests or password guesses for
+//	this phone number; Telegram does not say how long the block lasts.
+//	FLOOD_WAIT_<n> (420): generic flood wait with an explicit number of seconds.
+func normalizeTelegramLoginError(err error) error {
+	if err == nil {
+		return nil
+	}
+	switch {
+	case errors.Is(err, authn.ErrLoginRateLimited), errors.Is(err, authn.ErrCodeInvalid),
+		errors.Is(err, authn.ErrPasswordInvalid), errors.Is(err, authn.ErrPasswordRequired),
+		errors.Is(err, authn.ErrLoginStateInvalid):
+		return err
+	}
+	message := strings.ToUpper(err.Error())
+	if strings.Contains(message, "PHONE_PASSWORD_FLOOD") {
+		return &authn.LoginRateLimitError{Detail: "Telegram temporarily blocked login attempts for this account (PHONE_PASSWORD_FLOOD)"}
+	}
+	if index := strings.Index(message, "FLOOD_WAIT_"); index >= 0 {
+		rest := message[index+len("FLOOD_WAIT_"):]
+		end := 0
+		for end < len(rest) && rest[end] >= '0' && rest[end] <= '9' {
+			end++
+		}
+		if end > 0 {
+			if seconds, parseErr := strconv.Atoi(rest[:end]); parseErr == nil && seconds > 0 {
+				wait := time.Duration(seconds) * time.Second
+				return &authn.LoginRateLimitError{RetryAfter: wait, Detail: fmt.Sprintf("Telegram asked to wait %s before trying to sign in again (FLOOD_WAIT)", wait)}
+			}
+		}
+		return &authn.LoginRateLimitError{Detail: "Telegram asked to wait before trying to sign in again (FLOOD_WAIT)"}
+	}
+	return err
 }
 
 func encodeLoginState(memory *session.StorageMemory, phoneCodeHash string) ([]byte, error) {
