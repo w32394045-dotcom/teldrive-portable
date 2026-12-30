@@ -1,15 +1,3 @@
--- name: ListUserEventsAfter :many
-SELECT id, user_id, event_type, resource_type, resource_id, generation, payload, occurred_at
-FROM user_events
-WHERE user_id = sqlc.arg(user_id)
-  AND id > sqlc.arg(after_id)
-  AND (
-    sqlc.arg(event_types_empty) = 1
-    OR event_type IN (sqlc.slice('event_types'))
-  )
-ORDER BY id
-LIMIT sqlc.arg(event_limit);
-
 -- name: GetUserEventCursorState :one
 SELECT
     CAST(EXISTS (

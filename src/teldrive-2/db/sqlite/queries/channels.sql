@@ -170,20 +170,6 @@ SELECT *
 FROM channels
 ORDER BY user_id, channel_id;
 
--- name: ListReferencedMessageIDs :many
-SELECT message_id
-FROM (
-    SELECT fp.message_id
-    FROM file_parts fp
-    WHERE fp.channel_id = sqlc.arg(target_channel_id)
-      AND fp.message_id IN (sqlc.slice('message_ids'))
-    UNION
-    SELECT up.message_id
-    FROM upload_parts up
-    WHERE up.channel_id = sqlc.arg(target_channel_id)
-      AND up.message_id IN (sqlc.slice('message_ids'))
-) AS referenced_messages;
-
 -- name: ListChannelReferencedParts :many
 SELECT fp.message_id AS message_id, f.id AS file_id, f.name AS file_name, f.size AS file_size
 FROM file_parts fp

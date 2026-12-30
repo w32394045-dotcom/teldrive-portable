@@ -138,12 +138,6 @@ WHERE id = sqlc.arg(file_id)
   AND status = 'trashed'
 RETURNING *;
 
--- name: DeleteFileCatalogRowsByIDs :execrows
-DELETE FROM files
-WHERE id IN (sqlc.slice('file_ids'))
-  AND user_id = sqlc.arg(user_id)
-  AND status = 'deletion_pending';
-
 -- name: ListFileParts :many
 SELECT *
 FROM file_parts
@@ -279,24 +273,6 @@ WITH RECURSIVE tree AS (
     SELECT f.*, 0 AS depth
     FROM files f
     WHERE f.id = sqlc.arg(root_id) AND f.user_id = sqlc.arg(user_id)
-    UNION ALL
-    SELECT child.*, tree.depth + 1
-    FROM files child
-    JOIN tree ON child.parent_id = tree.id
-    WHERE child.user_id = sqlc.arg(user_id)
-)
-SELECT id, user_id, parent_id, name, kind, mime_type, size,
-       hash_algorithm, hash_value, encryption, encryption_key_version, status,
-       mod_time, generation, created_at, updated_at, deleted_at, depth
-FROM tree
-ORDER BY depth, id;
-
--- name: LoadFileSubtrees :many
-WITH RECURSIVE tree AS (
-    SELECT f.*, 0 AS depth
-    FROM files f
-    WHERE f.id IN (sqlc.slice('root_ids'))
-      AND f.user_id = sqlc.arg(user_id)
     UNION ALL
     SELECT child.*, tree.depth + 1
     FROM files child

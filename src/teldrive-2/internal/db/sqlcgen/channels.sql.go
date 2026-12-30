@@ -7,7 +7,6 @@ package sqlcgen
 
 import (
 	"context"
-	"strings"
 
 	"github.com/jackc/pgx/v5/pgtype"
 	"github.com/tgdrive/teldrive/v2/internal/dbtypes"
@@ -532,60 +531,6 @@ func (q *Queries) ListEnabledBots(ctx context.Context, userID int64) ([]*Bot, er
 			return nil, err
 		}
 		items = append(items, &i)
-	}
-	if err := rows.Close(); err != nil {
-		return nil, err
-	}
-	if err := rows.Err(); err != nil {
-		return nil, err
-	}
-	return items, nil
-}
-
-const listReferencedMessageIDs = `-- name: ListReferencedMessageIDs :many
-SELECT message_id
-FROM (
-    SELECT fp.message_id
-    FROM file_parts fp
-    WHERE fp.channel_id = ?1
-      AND fp.message_id IN (/*SLICE:message_ids*/?)
-    UNION
-    SELECT up.message_id
-    FROM upload_parts up
-    WHERE up.channel_id = ?1
-      AND up.message_id IN (/*SLICE:message_ids*/?)
-) AS referenced_messages
-`
-
-type ListReferencedMessageIDsParams struct {
-	TargetChannelID int64   `json:"target_channel_id"`
-	MessageIds      []int64 `json:"message_ids"`
-}
-
-func (q *Queries) ListReferencedMessageIDs(ctx context.Context, arg ListReferencedMessageIDsParams) ([]int64, error) {
-	query := listReferencedMessageIDs
-	var queryParams []interface{}
-	queryParams = append(queryParams, arg.TargetChannelID)
-	if len(arg.MessageIds) > 0 {
-		for _, v := range arg.MessageIds {
-			queryParams = append(queryParams, v)
-		}
-		query = strings.Replace(query, "/*SLICE:message_ids*/?", strings.Repeat(",?", len(arg.MessageIds))[1:], 1)
-	} else {
-		query = strings.Replace(query, "/*SLICE:message_ids*/?", "NULL", 1)
-	}
-	rows, err := q.db.QueryContext(ctx, query, queryParams...)
-	if err != nil {
-		return nil, err
-	}
-	defer rows.Close()
-	items := []int64{}
-	for rows.Next() {
-		var message_id int64
-		if err := rows.Scan(&message_id); err != nil {
-			return nil, err
-		}
-		items = append(items, message_id)
 	}
 	if err := rows.Close(); err != nil {
 		return nil, err

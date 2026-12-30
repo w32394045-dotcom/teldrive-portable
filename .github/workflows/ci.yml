@@ -32,7 +32,7 @@ jobs:
         shell: pwsh
         run: |
           $env:CGO_ENABLED = '0'
-          $unformatted = gofmt -l internal cmd | Where-Object { $_ -notmatch '\\db\\sqlcgen\\' }
+          $unformatted = gofmt -l internal cmd | ForEach-Object { $_ -replace '\\','/' } | Where-Object { $_ -notmatch 'db/sqlcgen/' }
           if ($unformatted) { Write-Host "gofmt needed:"; $unformatted; exit 1 }
           go build ./...
           go vet ./internal/... ./cmd/...

@@ -8,7 +8,6 @@ package sqlcgen
 import (
 	"context"
 	"encoding/json"
-	"strings"
 
 	"github.com/jackc/pgx/v5/pgtype"
 )
@@ -178,73 +177,6 @@ func (q *Queries) ListEventStreamStates(ctx context.Context) ([]*ListEventStream
 	for rows.Next() {
 		var i ListEventStreamStatesRow
 		if err := rows.Scan(&i.UserID, &i.LastEventID); err != nil {
-			return nil, err
-		}
-		items = append(items, &i)
-	}
-	if err := rows.Close(); err != nil {
-		return nil, err
-	}
-	if err := rows.Err(); err != nil {
-		return nil, err
-	}
-	return items, nil
-}
-
-const listUserEventsAfter = `-- name: ListUserEventsAfter :many
-SELECT id, user_id, event_type, resource_type, resource_id, generation, payload, occurred_at
-FROM user_events
-WHERE user_id = ?1
-  AND id > ?2
-  AND (
-    ?3 = 1
-    OR event_type IN (/*SLICE:event_types*/?)
-  )
-ORDER BY id
-LIMIT ?5
-`
-
-type ListUserEventsAfterParams struct {
-	UserID          int64       `json:"user_id"`
-	AfterID         int64       `json:"after_id"`
-	EventTypesEmpty interface{} `json:"event_types_empty"`
-	EventTypes      []string    `json:"event_types"`
-	EventLimit      int64       `json:"event_limit"`
-}
-
-func (q *Queries) ListUserEventsAfter(ctx context.Context, arg ListUserEventsAfterParams) ([]*UserEvent, error) {
-	query := listUserEventsAfter
-	var queryParams []interface{}
-	queryParams = append(queryParams, arg.UserID)
-	queryParams = append(queryParams, arg.AfterID)
-	queryParams = append(queryParams, arg.EventTypesEmpty)
-	if len(arg.EventTypes) > 0 {
-		for _, v := range arg.EventTypes {
-			queryParams = append(queryParams, v)
-		}
-		query = strings.Replace(query, "/*SLICE:event_types*/?", strings.Repeat(",?", len(arg.EventTypes))[1:], 1)
-	} else {
-		query = strings.Replace(query, "/*SLICE:event_types*/?", "NULL", 1)
-	}
-	queryParams = append(queryParams, arg.EventLimit)
-	rows, err := q.db.QueryContext(ctx, query, queryParams...)
-	if err != nil {
-		return nil, err
-	}
-	defer rows.Close()
-	items := []*UserEvent{}
-	for rows.Next() {
-		var i UserEvent
-		if err := rows.Scan(
-			&i.ID,
-			&i.UserID,
-			&i.EventType,
-			&i.ResourceType,
-			&i.ResourceID,
-			&i.Generation,
-			&i.Payload,
-			&i.OccurredAt,
-		); err != nil {
 			return nil, err
 		}
 		items = append(items, &i)

@@ -12,6 +12,7 @@ package sqlcgen
 import (
 	"context"
 	"database/sql"
+	"encoding/json"
 	"fmt"
 	"strings"
 
@@ -617,4 +618,161 @@ func (q *Queries) ListFilesAdvanced(ctx context.Context, arg ListFilesAdvancedPa
 	}
 	args = append(args, catArgs...)
 	return scanFiles(ctx, q.db, query, args...)
+}
+
+// ---------------------------------------------------------------------------
+// Queries that sqlc's SQLite slice support cannot generate correctly:
+//   * sqlc.slice followed by more parameters breaks its ?N numbering;
+//   * the same slice used twice in one statement is only expanded once.
+// They live here with named parameters instead.
+// ---------------------------------------------------------------------------
+
+type ListUserEventsAfterParams struct {
+	UserID          int64       `json:"user_id"`
+	AfterID         int64       `json:"after_id"`
+	EventTypesEmpty interface{} `json:"event_types_empty"`
+	EventTypes      []string    `json:"event_types"`
+	EventLimit      int64       `json:"event_limit"`
+}
+
+func (q *Queries) ListUserEventsAfter(ctx context.Context, arg ListUserEventsAfterParams) ([]*UserEvent, error) {
+	query := `SELECT id, user_id, event_type, resource_type, resource_id, generation, payload, occurred_at
+		FROM user_events WHERE user_id = :user_id AND id > :after_id`
+	args := []any{named("user_id", arg.UserID), named("after_id", arg.AfterID)}
+	if len(arg.EventTypes) > 0 {
+		holders := make([]string, 0, len(arg.EventTypes))
+		for i, eventType := range arg.EventTypes {
+			name := fmt.Sprintf("et%d", i)
+			holders = append(holders, ":"+name)
+			args = append(args, sql.Named(name, eventType))
+		}
+		query += " AND event_type IN (" + strings.Join(holders, ", ") + ")"
+	}
+	query += " ORDER BY id LIMIT :event_limit"
+	args = append(args, named("event_limit", arg.EventLimit))
+	rows, err := q.db.QueryContext(ctx, query, args...)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	items := []*UserEvent{}
+	for rows.Next() {
+		var i UserEvent
+		var payload []byte
+		if err := rows.Scan(&i.ID, &i.UserID, &i.EventType, &i.ResourceType, &i.ResourceID, &i.Generation, &payload, &i.OccurredAt); err != nil {
+			return nil, err
+		}
+		i.Payload = json.RawMessage(payload)
+		items = append(items, &i)
+	}
+	return items, rows.Err()
+}
+
+type ListReferencedMessageIDsParams struct {
+	TargetChannelID int64   `json:"target_channel_id"`
+	MessageIds      []int64 `json:"message_ids"`
+}
+
+func (q *Queries) ListReferencedMessageIDs(ctx context.Context, arg ListReferencedMessageIDsParams) ([]int64, error) {
+	holders := make([]string, 0, len(arg.MessageIds))
+	args := []any{named("channel", arg.TargetChannelID)}
+	for i, id := range arg.MessageIds {
+		name := fmt.Sprintf("mid%d", i)
+		holders = append(holders, ":"+name)
+		args = append(args, sql.Named(name, id))
+	}
+	inList := "NULL"
+	if len(holders) > 0 {
+		inList = strings.Join(holders, ", ")
+	}
+	query := fmt.Sprintf(`SELECT message_id FROM (
+		SELECT fp.message_id FROM file_parts fp WHERE fp.channel_id = :channel AND fp.message_id IN (%s)
+		UNION
+		SELECT up.message_id FROM upload_parts up WHERE up.channel_id = :channel AND up.message_id IN (%s)
+	) AS referenced_messages`, inList, inList)
+	rows, err := q.db.QueryContext(ctx, query, args...)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	items := []int64{}
+	for rows.Next() {
+		var id int64
+		if err := rows.Scan(&id); err != nil {
+			return nil, err
+		}
+		items = append(items, id)
+	}
+	return items, rows.Err()
+}
+
+type DeleteFileCatalogRowsByIDsParams struct {
+	FileIds []pgtype.UUID `json:"file_ids"`
+	UserID  int64         `json:"user_id"`
+}
+
+func (q *Queries) DeleteFileCatalogRowsByIDs(ctx context.Context, arg DeleteFileCatalogRowsByIDsParams) (int64, error) {
+	in, idArgs := uuidNames("id", arg.FileIds)
+	query := `DELETE FROM files WHERE user_id = :user_id AND status = 'deletion_pending' AND id IN (` + in + `)`
+	args := append([]any{named("user_id", arg.UserID)}, idArgs...)
+	result, err := q.db.ExecContext(ctx, query, args...)
+	if err != nil {
+		return 0, err
+	}
+	return result.RowsAffected()
+}
+
+type LoadFileSubtreesParams struct {
+	RootIds []pgtype.UUID `json:"root_ids"`
+	UserID  int64         `json:"user_id"`
+}
+
+type LoadFileSubtreesRow struct {
+	ID                   pgtype.UUID        `json:"id"`
+	UserID               int64              `json:"user_id"`
+	ParentID             pgtype.UUID        `json:"parent_id"`
+	Name                 string             `json:"name"`
+	Kind                 string             `json:"kind"`
+	MimeType             pgtype.Text        `json:"mime_type"`
+	Size                 pgtype.Int8        `json:"size"`
+	HashAlgorithm        pgtype.Text        `json:"hash_algorithm"`
+	HashValue            pgtype.Text        `json:"hash_value"`
+	Encryption           bool               `json:"encryption"`
+	EncryptionKeyVersion pgtype.Int4        `json:"encryption_key_version"`
+	Status               string             `json:"status"`
+	ModTime              pgtype.Timestamptz `json:"mod_time"`
+	Generation           int64              `json:"generation"`
+	CreatedAt            pgtype.Timestamptz `json:"created_at"`
+	UpdatedAt            pgtype.Timestamptz `json:"updated_at"`
+	DeletedAt            pgtype.Timestamptz `json:"deleted_at"`
+	Depth                int64              `json:"depth"`
+}
+
+func (q *Queries) LoadFileSubtrees(ctx context.Context, arg LoadFileSubtreesParams) ([]*LoadFileSubtreesRow, error) {
+	in, idArgs := uuidNames("rid", arg.RootIds)
+	query := `WITH RECURSIVE tree AS (
+		SELECT f.*, 0 AS depth FROM files f WHERE f.user_id = :user_id AND f.id IN (` + in + `)
+		UNION ALL
+		SELECT child.*, tree.depth + 1 FROM files child JOIN tree ON child.parent_id = tree.id WHERE child.user_id = :user_id
+	)
+	SELECT id, user_id, parent_id, name, kind, mime_type, size, hash_algorithm, hash_value, encryption,
+	       encryption_key_version, status, mod_time, generation, created_at, updated_at, deleted_at, depth
+	FROM tree ORDER BY depth, id`
+	args := append([]any{named("user_id", arg.UserID)}, idArgs...)
+	rows, err := q.db.QueryContext(ctx, query, args...)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	items := []*LoadFileSubtreesRow{}
+	for rows.Next() {
+		var i LoadFileSubtreesRow
+		if err := rows.Scan(&i.ID, &i.UserID, &i.ParentID, &i.Name, &i.Kind, &i.MimeType, &i.Size,
+			&i.HashAlgorithm, &i.HashValue, &i.Encryption, &i.EncryptionKeyVersion, &i.Status,
+			&i.ModTime, &i.Generation, &i.CreatedAt, &i.UpdatedAt, &i.DeletedAt, &i.Depth); err != nil {
+			return nil, err
+		}
+		items = append(items, &i)
+	}
+	return items, rows.Err()
 }
