@@ -37,10 +37,11 @@ import MoonIcon from "~icons/gravity-ui/moon";
 import SunIcon from "~icons/gravity-ui/sun";
 import CloseIcon from "~icons/gravity-ui/xmark";
 import { $api } from "../api/client";
-import { isUnauthorized, userMessage } from "../api/errors";
+import { isDeviceNotApproved, isUnauthorized, userMessage } from "../api/errors";
 import { clearApiKey } from "../auth/api-key";
 import { currentUserQueryOptions } from "../auth/queries";
 import { UploadShelf } from "../components/upload-shelf";
+import { clearDeviceToken } from "../features/lan/request";
 import { getQueryClient } from "../lib/queryClient";
 import { t } from "@/i18n";
 
@@ -504,6 +505,18 @@ export const Route = createRootRouteWithContext<RouterContext>()({
     try {
       await context.queryClient.ensureQueryData(currentUserQueryOptions());
     } catch (error) {
+      if (isDeviceNotApproved(error)) {
+        // The LAN guard is deliberately reached before the app shell. A phone
+        // or tablet must land on the "ask for access" panel instead of the
+        // generic router error boundary. A stale/revoked device credential is
+        // dropped so the panel can request approval again.
+        clearDeviceToken();
+        throw redirect({
+          to: "/login",
+          search: { redirect: location.href },
+          replace: true,
+        });
+      }
       if (!isUnauthorized(error)) throw error;
       throw redirect({
         to: "/login",

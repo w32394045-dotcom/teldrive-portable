@@ -91,6 +91,11 @@ export function isUnauthorized(error: unknown) {
   return error instanceof ApiError && error.status === 401;
 }
 
+/** A LAN device that still needs the person at the drive to approve it. */
+export function isDeviceNotApproved(error: unknown) {
+  return error instanceof ApiError && error.code === "device_not_approved";
+}
+
 export function invalidResponse(
   message = "The server returned data that does not match the current OpenAPI contract.",
 ) {

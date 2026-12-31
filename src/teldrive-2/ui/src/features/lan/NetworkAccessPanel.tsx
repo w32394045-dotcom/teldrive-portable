@@ -127,12 +127,12 @@ export function NetworkAccessPanel() {
           spellCheck={false}
           onChange={(event) => setName(event.currentTarget.value)}
         />
-        <Typography.Paragraph className="text-xs text-muted">
-          {t(
-            "This is what the person at the drive will see, along with where the request came from.",
-          )}
-        </Typography.Paragraph>
       </TextField>
+      <Typography.Paragraph className="text-xs text-muted">
+        {t(
+          "This is what the person at the drive will see, along with where the request came from.",
+        )}
+      </Typography.Paragraph>
 
       <Button
         className="w-full"
