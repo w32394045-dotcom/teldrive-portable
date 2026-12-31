@@ -51,7 +51,7 @@ jobs:
           go vet ./internal/... ./cmd/...
           go test -count=1 -short ./...
 
-      - name: Build teldrive.exe (single entry point, no GUI, no PostgreSQL)
+      - name: Build teldrive.exe (single entry point, tray-first, no console, no PostgreSQL)
         working-directory: src/teldrive-2
         shell: pwsh
         run: |
@@ -62,8 +62,10 @@ jobs:
           $out = Join-Path $bundle 'teldrive.exe'
           $env:CGO_ENABLED = '0'
           go version
-          go build -trimpath -ldflags "-s -w -X main.version=$version -X main.commit=$env:GITHUB_SHA -X main.date=$date" -o $out ./cmd/teldrive
-          & $out version
+          # -H=windowsgui makes the normal launch tray-first: there is no console window to close by accident.
+          # CLI subcommands still attach to the parent console in cmd/teldrive/console_windows.go.
+          go build -trimpath -ldflags "-H=windowsgui -s -w -X main.version=$version -X main.commit=$env:GITHUB_SHA -X main.date=$date" -o $out ./cmd/teldrive
+          Start-Process -FilePath $out -ArgumentList version -Wait -PassThru | Select-Object ExitCode
           Get-Item $out | Select-Object Name, @{n='MB';e={[math]::Round($_.Length/1MB,1)}}
 
       - name: Portable bundle + zip

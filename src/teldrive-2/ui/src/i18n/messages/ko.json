@@ -811,6 +811,7 @@
  "Teldrive could not reach the server. Check your connection and try again.": "Teldrive가 서버에 연결하지 못했습니다. 연결을 확인하고 다시 시도하세요.",
  "Teldrive encountered a server error. Your data was not changed.": "Teldrive에 서버 오류가 발생했습니다. 데이터는 변경되지 않았습니다.",
  "Teldrive is receiving too many requests. Try again shortly.": "Teldrive가 너무 많은 요청을 받고 있습니다. 잠시 후 다시 시도하세요.",
+ "Teldrive is running as administrator. Close it, start Teldrive as a normal user, then mount the drive again.": "Teldrive가 관리자 권한으로 실행 중입니다. 종료한 뒤 일반 사용자로 Teldrive를 다시 시작하고 드라이브를 다시 마운트하세요(레지스트리 수정은 별도 UAC 창에서 진행됩니다).",
  "Teldrive session": "Teldrive 세션",
  "Teldrive settings": "Teldrive 설정",
  "Teldrive starts at login and the drive is mounted automatically.": "Teldrive가 로그인 시 시작되고 드라이브도 자동으로 연결됩니다.",

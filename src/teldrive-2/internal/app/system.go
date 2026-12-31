@@ -358,6 +358,10 @@ func (h *systemHandler) mount(w http.ResponseWriter, r *http.Request, userID int
 	}
 	if err != nil {
 		h.logger.Error("system.mount.failed", "error", err)
+		if errors.Is(err, sysintegration.ErrElevatedSession) {
+			writeJSONMessage(w, http.StatusConflict, "mount_requires_standard_user", err.Error())
+			return
+		}
 		writeJSONMessage(w, http.StatusConflict, "mount_failed", err.Error())
 		return
 	}

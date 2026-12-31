@@ -11,8 +11,6 @@ import (
 	"context"
 	"errors"
 	"fmt"
-	"os"
-	"path/filepath"
 	"sort"
 	"strconv"
 	"strings"
@@ -25,6 +23,7 @@ type Registry interface {
 	// ReadString returns a string value; ok is false when it is not set.
 	ReadString(hive, path, name string) (string, bool)
 	WriteString(hive, path, name, value string) error
+	WriteDWORD(hive, path, name string, value uint32) error
 	DeleteValue(hive, path, name string) error
 }
 
@@ -66,6 +65,13 @@ const (
 
 // ErrUnsupported reports an operation this platform cannot perform.
 var ErrUnsupported = errors.New("not supported on this platform")
+
+// ErrElevatedSession explains why a mapping cannot be created by an elevated
+// Teldrive process: the drive would live in the administrator's logon session
+// and be invisible in the user's normal Explorer window.
+var ErrElevatedSession = errors.New("Teldrive 正在以管理员身份运行：这样创建的映射盘只有管理员窗口能看到。请以普通用户身份重新启动 Teldrive 后再挂载（注册表修复会自动单独提权）")
+
+var errElevationCancelled = errors.New("UAC elevation cancelled")
 
 // Manager performs the OS integration.
 type Manager struct {
@@ -156,29 +162,20 @@ func (m *Manager) Elevate(ctx context.Context) error {
 	if m.platform != "windows" {
 		return ErrUnsupported
 	}
-	path, err := m.writeFixScript()
-	if err != nil {
-		return err
+	if strings.TrimSpace(m.exePath) == "" {
+		return errors.New("无法确定 Teldrive 可执行文件路径，不能启动提权修复")
 	}
-	launch := fmt.Sprintf(
-		"Start-Process -FilePath powershell -Verb RunAs -ArgumentList '-NoProfile','-ExecutionPolicy','Bypass','-WindowStyle','Hidden','-File','%s'",
-		path,
-	)
-	output, err := m.runner.Run(ctx, "powershell", "-NoProfile", "-Command", launch)
+	exitCode, err := runElevatedHelper(ctx, m.exePath)
 	if err != nil {
-		// A refused UAC prompt surfaces here; say so plainly instead of leaking
-		// a bare exit status.
-		return fmt.Errorf("提权被取消或失败（请在 UAC 对话框中点“是”）：%s", firstLine(string(output)))
+		if errors.Is(err, errElevationCancelled) {
+			return errors.New("提权被取消或失败（请在 UAC 对话框中点“是”）")
+		}
+		return fmt.Errorf("启动提权修复失败：%w", err)
+	}
+	if exitCode != 0 {
+		return fmt.Errorf("系统组件修复失败（提权进程退出码 %d）；请确认已在 UAC 中允许，并检查 WebClient 服务是否可用", exitCode)
 	}
 	return nil
-}
-
-func (m *Manager) writeFixScript() (string, error) {
-	path := filepath.Join(os.TempDir(), "teldrive-webdav-fix.ps1")
-	if err := os.WriteFile(path, []byte(m.FixCommand()+"\n"), 0o600); err != nil {
-		return "", fmt.Errorf("写入修复脚本失败: %w", err)
-	}
-	return path, nil
 }
 
 // Platform reports the OS this Manager targets, for the API response.
@@ -348,7 +345,7 @@ func (m *Manager) Mount(ctx context.Context, url, user, password, drive string) 
 		return "", ErrUnsupported
 	}
 	if m.elevated != nil && m.elevated() {
-		return "", errors.New("Teldrive 正在以管理员身份运行：这样创建的映射盘只有管理员窗口能看到。请以普通用户身份重新启动 Teldrive 后再挂载（注册表修复会自动单独提权）")
+		return "", ErrElevatedSession
 	}
 	wanted := normalizeMountURL(url)
 

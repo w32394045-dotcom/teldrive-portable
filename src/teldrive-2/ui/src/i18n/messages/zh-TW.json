@@ -811,6 +811,7 @@
  "Teldrive could not reach the server. Check your connection and try again.": "Teldrive 無法連線至伺服器。請檢查您的網路連線後再試一次。",
  "Teldrive encountered a server error. Your data was not changed.": "Teldrive 發生伺服器錯誤。您的資料未被變更。",
  "Teldrive is receiving too many requests. Try again shortly.": "Teldrive 收到的請求過多。請稍後再試。",
+ "Teldrive is running as administrator. Close it, start Teldrive as a normal user, then mount the drive again.": "Teldrive 正在以管理員身分執行。請關閉它，以一般使用者身分重新啟動 Teldrive，然後再掛載磁碟（登錄檔修復會自動單獨彈出 UAC）。",
  "Teldrive session": "Teldrive 工作階段",
  "Teldrive settings": "Teldrive 設定",
  "Teldrive starts at login and the drive is mounted automatically.": "Teldrive 會在登入時自啟，掛載的磁碟也會自動掛載。",

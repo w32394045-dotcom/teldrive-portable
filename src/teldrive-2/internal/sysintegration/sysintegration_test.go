@@ -3,6 +3,7 @@ package sysintegration
 import (
 	"context"
 	"errors"
+	"strconv"
 	"strings"
 	"testing"
 )
@@ -37,6 +38,12 @@ func (r *fakeRegistry) ReadString(hive, path, name string) (string, bool) {
 func (r *fakeRegistry) WriteString(hive, path, name, value string) error {
 	r.writes[key(hive, path, name)] = value
 	r.strings[key(hive, path, name)] = value
+	return nil
+}
+
+func (r *fakeRegistry) WriteDWORD(hive, path, name string, value uint32) error {
+	r.writes[key(hive, path, name)] = strconv.FormatUint(uint64(value), 10)
+	r.values[key(hive, path, name)] = value
 	return nil
 }
 
@@ -233,6 +240,18 @@ OK                 Y:        \\\\server\\other              Microsoft Windows Ne
 	}
 	if got := manager.pickDriveLetter(""); got != "Z:" {
 		t.Fatalf("pickDriveLetter(empty) = %q, want Z:", got)
+	}
+}
+
+func TestMountRefusesElevatedSession(t *testing.T) {
+	t.Parallel()
+	manager := newWithDeps("", newFakeRegistry(), &fakeRunner{}, "windows")
+	manager.elevated = func() bool { return true }
+	if _, err := manager.Mount(context.Background(), "http://127.0.0.1:18787/webdav", "teldrive", "secret", "Z:"); !errors.Is(err, ErrElevatedSession) {
+		t.Fatalf("elevated mount error = %v, want ErrElevatedSession", err)
+	}
+	if len(manager.runner.(*fakeRunner).calls) != 0 {
+		t.Fatal("elevated mount must not call net use")
 	}
 }
 

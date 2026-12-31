@@ -305,6 +305,9 @@ func (w *UploadSourceWorker) Work(ctx context.Context, job *Task[UploadSourceArg
 	}
 	job.Args.Source.MIMEType, err = w.detectSourceMIME(ctx, job.Args.Source)
 	if err != nil {
+		if job.Args.Source.Type == "local" && isLocalSourceReadFailure(err, job.Args.Source.Location) {
+			return &nonRetryableError{err: err}
+		}
 		return err
 	}
 	existing, err := w.queries.ResolveActiveChild(ctx, sqlcgen.ResolveActiveChildParams{UserID: job.Args.UserID, ParentID: dbtypes.OptionalUUID(parentID), Name: name})
@@ -406,6 +409,9 @@ func (w *UploadSourceWorker) Work(ctx context.Context, job *Task[UploadSourceArg
 	progressWG.Wait()
 	if groupErr != nil {
 		_ = tracker.finish(ctx, "failed", nil)
+		if job.Args.Source.Type == "local" && isLocalSourceReadFailure(groupErr, job.Args.Source.Location) {
+			return &nonRetryableError{err: groupErr}
+		}
 		return groupErr
 	}
 	if job.Args.Source.Type == "local" {
@@ -532,6 +538,24 @@ func normalizeUploadConflictPolicy(value string) (sqlcgen.NameConflictPolicy, er
 	default:
 		return "", fmt.Errorf("%w: invalid conflict policy", errInvalidUploadSource)
 	}
+}
+
+// isLocalSourceReadFailure recognises a damaged/unreadable local file coming
+// back through the upload pipeline. Network errors and Telegram rate limits are
+// deliberately not matched, because those are worth retrying.
+func isLocalSourceReadFailure(err error, location string) bool {
+	if err == nil {
+		return false
+	}
+	var pathErr *os.PathError
+	if errors.As(err, &pathErr) {
+		return true
+	}
+	text := err.Error()
+	if location != "" && strings.Contains(text, "read source: read "+location) {
+		return true
+	}
+	return strings.Contains(text, "The file or directory is corrupted and unreadable")
 }
 
 func (w *UploadSourceWorker) findResumableUpload(ctx context.Context, userID int64, parentID *uuid.UUID, name string, source UploadFileSource, encryption bool, conflictPolicy sqlcgen.NameConflictPolicy) (*sqlcgen.UploadSession, map[int32]int64, error) {

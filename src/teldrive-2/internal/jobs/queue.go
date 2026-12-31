@@ -462,7 +462,11 @@ func (r *Runtime) finishFailed(ctx context.Context, rec *jobRecord, runErr error
 	encoded, _ := json.Marshal(entries)
 	state := "retryable"
 	scheduled := now.Add(retryBackoff(attempt))
-	if rec.MaxAttempts > 0 && rec.Attempt >= rec.MaxAttempts {
+	if isNonRetryable(runErr) {
+		// A corrupt or unreadable local source will not heal by itself. Retrying
+		// it for twenty minutes only hides the real error and loops the queue.
+		state = "discarded"
+	} else if rec.MaxAttempts > 0 && rec.Attempt >= rec.MaxAttempts {
 		state = "discarded"
 	}
 	if state == "discarded" {
@@ -471,6 +475,19 @@ func (r *Runtime) finishFailed(ctx context.Context, rec *jobRecord, runErr error
 	}
 	_, err := r.pool.Exec(ctx, `UPDATE jobs SET state = 'retryable', lease_expires_at = NULL, scheduled_at = ?, errors = ? WHERE id = ? AND state = 'running'`, scheduled, string(encoded), rec.ID)
 	return err
+}
+
+// nonRetryableError marks failures where another attempt cannot help (for
+// example a damaged local source file). The worker still records the error and
+// the job is finalized as discarded immediately instead of backing off.
+type nonRetryableError struct{ err error }
+
+func (e *nonRetryableError) Error() string { return e.err.Error() }
+func (e *nonRetryableError) Unwrap() error { return e.err }
+
+func isNonRetryable(err error) bool {
+	var target *nonRetryableError
+	return errors.As(err, &target)
 }
 
 func retryBackoff(attempt int) time.Duration {

@@ -19,6 +19,7 @@ import (
 	"github.com/tgdrive/teldrive/v2/internal/desktop"
 	"github.com/tgdrive/teldrive/v2/internal/logging"
 	"github.com/tgdrive/teldrive/v2/internal/pgimport"
+	"github.com/tgdrive/teldrive/v2/internal/tray"
 )
 
 // pauseEnv disables the interactive pause, for scripted runs and tests.
@@ -188,11 +189,41 @@ func launchBundled(ctx context.Context, out io.Writer, quiet bool) error {
 	if err != nil {
 		return fmt.Errorf("初始化 Teldrive 失败：%w（日志：%s）", err, logSink.Path())
 	}
+	appCtx, stopApp := context.WithCancel(ctx)
+	defer stopApp()
+	var trayHandle *tray.Tray
+	if tray.Supported() {
+		trayHandle, err = tray.Start(tray.Options{
+			URL: serverURL,
+			Open: func() error {
+				if err := bundled.OpenBrowser(serverURL); err != nil {
+					logger.Warn("tray.browser.open_failed", "error", err, "url", serverURL)
+					return err
+				}
+				return nil
+			},
+			Copy: func() error {
+				if err := desktop.CopyToClipboard(serverURL); err != nil {
+					logger.Warn("tray.link.copy_failed", "error", err)
+					return err
+				}
+				logger.Info("tray.link.copied", "url", serverURL)
+				return nil
+			},
+			Quit: stopApp,
+		})
+		if err != nil {
+			logger.Warn("tray.start_failed", "error", err)
+		} else {
+			logger.Info("tray.started", "url", serverURL)
+			defer trayHandle.Close()
+		}
+	}
 	logger.Info("application.starting", "address", cfg.HTTP.Address, "version", buildVersion(), "commit", commit)
 	if !quiet {
-		go launcher.OpenBrowserWhenReady(ctx, serverURL)
+		go launcher.OpenBrowserWhenReady(appCtx, serverURL)
 	}
-	if err := application.Run(ctx); err != nil && !errors.Is(err, context.Canceled) {
+	if err := application.Run(appCtx); err != nil && !errors.Is(err, context.Canceled) {
 		return err
 	}
 	logger.Info("application.stopped")

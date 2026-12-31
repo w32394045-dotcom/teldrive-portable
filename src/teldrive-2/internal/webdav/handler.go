@@ -125,6 +125,13 @@ func (h *Handler) ServeDAV(w http.ResponseWriter, r *http.Request) {
 		FileSystem: h.newFileSystem(identity, meta, failures),
 		LockSystem: h.locks,
 		Logger: func(req *http.Request, err error) {
+			// x/net/webdav invokes Logger after every request, including
+			// successful OPTIONS and PROPFIND calls. Only a non-nil error is a
+			// request failure; logging nil as a warning made a working drive
+			// look broken in the log.
+			if err == nil {
+				return
+			}
 			failures.record(err)
 			h.options.Logger.Warn("webdav.request_failed",
 				"method", req.Method, "path", req.URL.Path, "user", identity.UserID, "error", err)

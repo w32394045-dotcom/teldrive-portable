@@ -2,6 +2,8 @@ package jobs
 
 import (
 	"context"
+	"errors"
+	"fmt"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -150,6 +152,25 @@ func TestNormalizeUploadConflictPolicy(t *testing.T) {
 	}
 	if _, err := normalizeUploadConflictPolicy("overwrite"); err == nil {
 		t.Fatal("unknown conflict policy must fail")
+	}
+}
+
+func TestLocalSourceReadFailureIsNonRetryableButNetworkIsNot(t *testing.T) {
+	t.Parallel()
+	damaged := &nonRetryableError{err: fmt.Errorf("upload Telegram document bytes: read source: read D:\\x\\12.png: The file or directory is corrupted and unreadable")}
+	if !isLocalSourceReadFailure(damaged, `D:\x\12.png`) {
+		t.Fatal("damaged local file must be recognised")
+	}
+	if !isNonRetryable(damaged) {
+		t.Fatal("wrapped non-retryable error lost its marker")
+	}
+	network := errors.New("upload Telegram document bytes: rpc error code 420: FLOOD_WAIT_30")
+	if isLocalSourceReadFailure(network, `D:\x\12.png`) || isNonRetryable(network) {
+		t.Fatal("network/rate-limit failures must stay retryable")
+	}
+	pathErr := &os.PathError{Op: "read", Path: `D:\x\12.png`, Err: errors.New("input/output error")}
+	if !isLocalSourceReadFailure(fmt.Errorf("upload failed: %w", pathErr), `D:\x\12.png`) {
+		t.Fatal("wrapped os.PathError must be recognised")
 	}
 }
 

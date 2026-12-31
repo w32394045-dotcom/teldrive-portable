@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"io"
 	"log/slog"
 	"os"
 	"os/signal"
@@ -15,6 +16,7 @@ import (
 	"github.com/tgdrive/teldrive/v2/internal/app"
 	"github.com/tgdrive/teldrive/v2/internal/config"
 	"github.com/tgdrive/teldrive/v2/internal/logging"
+	"github.com/tgdrive/teldrive/v2/internal/sysintegration"
 )
 
 var (
@@ -24,10 +26,12 @@ var (
 )
 
 func main() {
+	attachParentConsole()
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer stop()
 	if err := newRootCommand().ExecuteContext(ctx); err != nil {
 		fmt.Fprintln(os.Stderr, err)
+		reportStartupFailure(err)
 		os.Exit(1)
 	}
 }
@@ -56,6 +60,9 @@ func newRootCommand() *cobra.Command {
 		RunE: func(cmd *cobra.Command, _ []string) error {
 			enableUTF8Console()
 			out := cmd.OutOrStdout()
+			if !consoleOutputAvailable() {
+				out = io.Discard
+			}
 			quiet, _ := cmd.Flags().GetBool("autostart")
 			if quiet {
 				// Started by the Windows Run key: stay out of the way.
@@ -70,7 +77,7 @@ func newRootCommand() *cobra.Command {
 			return nil
 		},
 	}
-	root.AddCommand(newRunCommand(), newCheckCommand(), newVersionCommand())
+	root.AddCommand(newRunCommand(), newCheckCommand(), newVersionCommand(), newElevatedHelperCommand())
 	root.Flags().Bool("autostart", false,
 		"启动于登录时：最小化控制台窗口并且不打开浏览器（由开机自启项传入）")
 	return root
@@ -166,6 +173,26 @@ func newVersionCommand() *cobra.Command {
 		Args:  cobra.NoArgs,
 		Run: func(*cobra.Command, []string) {
 			fmt.Printf("teldrive %s commit=%s built=%s\n", buildVersion(), commit, date)
+		},
+	}
+}
+
+// newElevatedHelperCommand is the short-lived process started with the UAC
+// "runas" verb. It performs only the Windows-level changes that need
+// administrator rights, then exits; the main Teldrive process stays normal.
+func newElevatedHelperCommand() *cobra.Command {
+	return &cobra.Command{
+		Use:    "elevated-helper <task>",
+		Short:  "Internal elevated helper for Windows integration",
+		Hidden: true,
+		Args:   cobra.ExactArgs(1),
+		RunE: func(cmd *cobra.Command, args []string) error {
+			switch args[0] {
+			case "webdav-prereq":
+				return sysintegration.ApplyElevatedWebDAVFix(cmd.Context())
+			default:
+				return fmt.Errorf("unknown elevated helper task %q", args[0])
+			}
 		},
 	}
 }

@@ -811,6 +811,7 @@
  "Teldrive could not reach the server. Check your connection and try again.": "Teldrive はサーバーに接続できませんでした。接続を確認して再試行してください。",
  "Teldrive encountered a server error. Your data was not changed.": "Teldrive でサーバーエラーが発生しました。データは変更されていません。",
  "Teldrive is receiving too many requests. Try again shortly.": "Teldrive へのリクエストが多すぎます。しばらくしてから再試行してください。",
+ "Teldrive is running as administrator. Close it, start Teldrive as a normal user, then mount the drive again.": "Teldrive が管理者として実行されています。いったん終了し、通常のユーザーとして Teldrive を起動し直してから、もう一度ドライブをマウントしてください（レジストリ修復は別の UAC ダイアログで行われます）。",
  "Teldrive session": "Teldrive セッション",
  "Teldrive settings": "Teldrive 設定",
  "Teldrive starts at login and the drive is mounted automatically.": "Teldrive はログイン時に起動し、ドライブも自動で割り当てられます。",

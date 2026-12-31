@@ -117,6 +117,11 @@ export function userMessage(error: unknown): string {
   if (normalized.code === "telegram_password_invalid") {
     return t("That password was not accepted. Try again.");
   }
+  if (normalized.code === "mount_requires_standard_user") {
+    return t(
+      "Teldrive is running as administrator. Close it, start Teldrive as a normal user, then mount the drive again.",
+    );
+  }
   switch (normalized.status) {
     case 0:
       return t("Teldrive could not reach the server. Check your connection and try again.");
