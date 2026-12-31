@@ -224,17 +224,27 @@ func TestWebUIHandlerServesPWAManifestWithRegisteredType(t *testing.T) {
 		t.Fatal(err)
 	}
 	handler := webUIHandler{files: os.DirFS(root)}
-	for name, wantType := range map[string]string{
-		"/manifest.webmanifest": "application/manifest+json",
-		"/sw.js":                "text/javascript",
+	for name, acceptedTypes := range map[string][]string{
+		"/manifest.webmanifest": {"application/manifest+json"},
+		// JavaScript's media type is reported as text/javascript on Unix and
+		// application/javascript on Windows; both are valid for a service worker.
+		"/sw.js": {"text/javascript", "application/javascript"},
 	} {
 		recorder := httptest.NewRecorder()
 		handler.ServeHTTP(recorder, httptest.NewRequest(http.MethodGet, name, nil))
 		if recorder.Code != http.StatusOK {
 			t.Fatalf("%s status = %d", name, recorder.Code)
 		}
-		if got := recorder.Header().Get("Content-Type"); !strings.Contains(got, wantType) {
-			t.Fatalf("%s Content-Type = %q, want %q", name, got, wantType)
+		got := recorder.Header().Get("Content-Type")
+		matched := false
+		for _, wantType := range acceptedTypes {
+			if strings.Contains(got, wantType) {
+				matched = true
+				break
+			}
+		}
+		if !matched {
+			t.Fatalf("%s Content-Type = %q, want one of %v", name, got, acceptedTypes)
 		}
 		if got := recorder.Header().Get("Cache-Control"); got != "no-cache" {
 			t.Fatalf("%s Cache-Control = %q, want no-cache", name, got)
