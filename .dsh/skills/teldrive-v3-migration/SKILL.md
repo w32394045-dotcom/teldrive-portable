@@ -9,7 +9,9 @@ whenToUse: 任何涉及 Teldrive Portable v3 / 去 PostgreSQL / SQLite 迁移 / 
 > 用户已明确同意做这次大改，全部功能必须保留。用户对现有 GUI 和 PostgreSQL 极度不满（"越用越恶心"）。
 > 本 skill 是压缩会话后的唯一权威上下文；开工前通读，改完代码同步更新本文件。
 
-## 快速接手（2026-12-31 19:00 最新状态，先读这段）
+## 快速接手（2026-12-31 20:10 最新状态，先读这段）
+
+- **已发布 v3.2.0**：tag `v3.2.0` = main `bb9cb49`。Release：https://github.com/w32394045-dotcom/teldrive-portable/releases/tag/v3.2.0 ，资产 `Teldrive-Setup-3.2.0.exe`（约 20.5MB）、`teldrive-2-win64.zip`（约 26.7MB）、`SHA256SUMS`；release run #14、ci run #10 success。**新增：托盘常驻**（发布版 `-H=windowsgui` 无控制台；左键托盘打开浏览器，右键 复制链接/打开浏览器/退出；`--autostart` 静默托盘；WM_CLOSE/安装升级优雅退出；CLI 子命令仍可用）；**WebDAV**：独立 `teldrive.exe elevated-helper webdav-prereq` UAC 提权 helper（直接写注册表+Service Manager 重启 WebClient，无临时 PowerShell 脚本，主程序始终普通权限）、`mount_requires_standard_user` 明确错误码+五语言提示、成功请求不再误记 `webdav.request_failed error=<nil>`；**损坏本地源文件立即 discarded 不重试**；包含 v3.1.1 上传面板计数修复。详见 §12.6。
 
 - **已发布 v3.1.0**：tag `v3.1.0` = main `44aa0c5`。Release：https://github.com/w32394045-dotcom/teldrive-portable/releases/tag/v3.1.0 ，资产 `Teldrive-Setup-3.1.0.exe`（20.56 MB）、`teldrive-2-win64.zip`（26.64 MB）、`SHA256SUMS`。CI：release run #12 success、ci run #7 success。**新增：默认后端直读上传**（本机回环原生文件/文件夹选择框 → 服务端持久任务直接读源路径，零复制；设置→上传→上传方式可切浏览器上传）；拖拽递归文件夹与 Ctrl+V 文件/截图仍走浏览器上传；两种方式完成后自动刷新列表与容量；上传面板合并显示后端任务（可取消/重试/移除）。
 
@@ -355,3 +357,20 @@ whenToUse: 任何涉及 Teldrive Portable v3 / 去 PostgreSQL / SQLite 迁移 / 
   - 上传设置页新增“上传方式 / 后端上传 / 浏览器上传”（服务端 `gui.json`），新 key 已补 zh-CN/zh-TW/ja/ko。
 - **验证**：新增 `internal/desktop/settings_test.go`、`files_windows_test.go`、`internal/app/upload_api_test.go`、`internal/jobs/upload_pipeline_test.go`（真实 SQLite + catalog + uploads + pipeline + 内存 Storage：picked_local 直接读盘、保留中文根目录与 nested、写入 catalog、字节一致，rename 生成 `报告 (1).txt`，fail 报错）；`go vet`、`go test -count=1 -short ./...`（35 包 ok）、UI tsc + vite build；Playwright（EdgeCore msedge）`file-manager.spec.ts` 上传设置/队列两项通过、首个上传树测试只缺平台截图基线（功能步骤通过）；`core.spec.ts` drop zone 上传通过；本地 exe 冒烟：临时数据目录 live 200、`/api/system/status` desktop=true、未登录 `/api/desktop/upload/pick` 返回 401。**未用真实鼠标操作原生文件对话框、未在真实 Telegram 账号上端到端上传**。
 - **发布**：commit `44aa0c5` push main + tag `v3.1.0`；release run #12（52951866243）success，ci run #7（52951861161）success；资产 `Teldrive-Setup-3.1.0.exe`、`teldrive-2-win64.zip`、`SHA256SUMS` 已上传。
+
+### 12.6 v3.2.0（2026-12-31 20:10）：托盘常驻、独立 UAC helper、WebDAV 体验修复
+
+- **v3.1.1（中间修复，commit `f065da1`）**：上传面板后端任务只把“本页面曾看到活动”的任务计入完成数，轮询/后台节流/重开页面会永久少算已完成兄弟文件（用户截图实际 67 完成显示 64/91）。`ui/src/features/uploads/backend.ts` 改为 `visibleBatchIds`：只要批次内有 active source job（或本页 noteBatch 的 pending batch），就把该批次全部 source jobs 纳入统计；首次 baseline 仍避免显示历史已完成旧批次。用户已确认实际文件正常，只是显示。
+- **v3.2.0 托盘**：
+  - `internal/tray`：纯 Win32 `Shell_NotifyIconW` + 隐藏窗口消息循环，`tray.ico` 从 v2 历史恢复并 embed。左键 `WM_LBUTTONUP` 调 `bundled.OpenBrowser`；右键菜单 `复制链接`（`desktop.CopyToClipboard(serverURL)` + 气泡提示）/`打开浏览器`/`退出`；`TaskbarCreated` 重新加图标；`WM_CLOSE`/`WM_ENDSESSION` 只取消 app context 优雅停服，不直接销毁窗口；`Close()` 以 `WM_APP+2` 移除图标并退出 UI 线程。
+  - `cmd/teldrive/launcher.go`：在 `application.Run(appCtx)` 前 `tray.Start`（非 Windows no-op），`Quit` 调 `stopApp()`；`appCtx` 也传给 OpenBrowserWhenReady；返回后 `tray.Close()`。`cmd/teldrive/main.go`：正常启动 `out=io.Discard`（无控制台）；`attachParentConsole` 让 GUI-subsystem exe 的 `run/check/version` 附着父终端；`reportStartupFailure` 在无控制台且非 `--autostart` 时 MessageBox。
+  - `.github/workflows/release.yml`：构建增加 `-H=windowsgui`；版本 smoke 改 `Start-Process -Wait`。CI 测试仍 console 子系统但同一代码。
+  - **关键环境发现**：本自动化工具从工作区路径 (`...\default-workspace\dist`) 启动 exe 时 `Shell_NotifyIconW` 返回 Access Denied，但**哈希完全相同的 exe 复制到 `%TEMP%` 或 `%LOCALAPPDATA%` 就成功**；不是托盘代码问题。托盘冒烟须复制 exe 到 `%LOCALAPPDATA%\TeldriveSmoke\` 再跑。已实测：`live=True`、日志 `tray.started`、隐藏窗口 `TeldriveTrayWindow` 存在、`WM_CLOSE` 与 `WM_COMMAND 3103` 均使进程优雅退出并记录 `application.stopped`。未自动验证左键打开浏览器/剪贴板（避免干扰用户桌面）。
+- **WebDAV / UAC**：
+  - 用户遇到 GUI 显示“未挂载”但 `net use` 有 `Z: \\127.0.0.1@18787\webdav`；`dir Z:\` 和 `dir \\127.0.0.1@18787\webdav\` 均正常。用户误点在 Explorer“网络 → 计算机 → 127.0.0.1@18787”（WebClient 发现项，非盘符，点它会触发 DNS 诊断）。已在回复说明；盘符是 `Z:`。
+  - 日志 `webdav.request_failed error=<nil>` 是 `x/net/webdav.Handler` 每次请求（包括成功 OPTIONS/PROPFIND）都调用 Logger 导致；`internal/webdav/handler.go` 回调现在 `err == nil` 直接 return。
+  - 管理员身份运行整个 Teldrive 时 `Mount` 主动拒绝（映射盘只在管理员会话可见）→ `sysintegration.ErrElevatedSession`；`app/system.go` 返回 409 `mount_requires_standard_user`；`ui/src/api/errors.ts` 识别 code，四语言补文案；其他 409 仍显示后台消息。
+  - `internal/sysintegration`：`Registry` 增 `WriteDWORD`；`platform_windows.go` 新增 `ApplyElevatedWebDAVFix(ctx)`（直接写 WebClient Start=2 / BasicAuthLevel=2 / FileSizeLimitInBytes + `svc/mgr` 设自动启动、停止/启动/等待状态）；`runElevatedHelper(ctx, exe)` 用 `ShellExecuteExW` verb `runas`，参数 `elevated-helper webdav-prereq`，`SEE_MASK_NOCLOSEPROCESS|SEE_MASK_NO_CONSOLE`，等待退出码，UAC 取消失败映射 `errElevationCancelled`。`Manager.Elevate` 不再写临时 PowerShell 脚本；`cmd/teldrive/main.go` 新增 hidden Cobra 子命令 `elevated-helper <task>`；非 Windows stub。
+  - 用户已确认按“完全退出管理员版 → 正常启动 → 挂载”成功；独立 helper 未在自动化中实际点 UAC（只验证非提权运行 helper 返回错误且退出码 1）。
+- **本机源文件损坏不重试**：`jobs.queue.go` 增 `nonRetryableError`/`isNonRetryable`，`finishFailed` 遇到直接 `discarded`；`UploadSourceWorker.Work` 对本机 local 源 `os.PathError`/`read source: read <path>`/Windows 损坏文本包成 nonRetryable（`isLocalSourceReadFailure`），网络/限流仍重试。用户案例 `D:\Onimai.BDMV.Scans\...\Scans\12.png` 读取报 `The file or directory is corrupted and unreadable`，曾重试 5 次约 20 分钟最终 discarded；其余 90 个完成。加单测 `TestLocalSourceReadFailureIsNonRetryableButNetworkIsNot`。
+- **验证**：`go build ./...`、vet、`go test -count=1 -short ./...`（35 包 ok）、UI tsc+vite build；`go run ./cmd/teldrive elevated-helper webdav-prereq` 非提权返回 1；GUI-subsystem `version` 退出码 0；托盘冒烟（从 LOCALAPPDATA 副本）通过；v3.1.1 release #13、v3.2.0 release #14 / ci #10 success。
