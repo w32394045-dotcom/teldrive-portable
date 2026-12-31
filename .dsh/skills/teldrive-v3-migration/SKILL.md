@@ -9,7 +9,9 @@ whenToUse: 任何涉及 Teldrive Portable v3 / 去 PostgreSQL / SQLite 迁移 / 
 > 用户已明确同意做这次大改，全部功能必须保留。用户对现有 GUI 和 PostgreSQL 极度不满（"越用越恶心"）。
 > 本 skill 是压缩会话后的唯一权威上下文；开工前通读，改完代码同步更新本文件。
 
-## 快速接手（2026-12-31 20:10 最新状态，先读这段）
+## 快速接手（2026-12-31 21:20 最新状态，先读这段）
+
+- **已发布 v3.2.1**：tag `v3.2.1` = main `c6a9601`。Release：https://github.com/w32394045-dotcom/teldrive-portable/releases/tag/v3.2.1 ，资产 `Teldrive-Setup-3.2.1.exe`（约 20.5MB）、`teldrive-2-win64.zip`（约 26.7MB）、`SHA256SUMS`；ci run #12、release run #15 success。**修复局域网地址选到虚拟网卡**：Windows 上用 `GetAdaptersAddresses` 元数据只选真实 Up 的 Ethernet/Wi-Fi 网卡，排除代理 TUN/VPN/VirtualBox/VMware/Hyper-V/WSL/Docker 等描述，优先有默认网关；**不写死任何局域网网段**（只排除 loopback/link-local/multicast/unspecified）。本机实测 `/api/system/status.networkUrl` 从 `http://198.18.0.1:18787/`（FlClash）变为 `http://192.168.101.80:18787/`（WLAN）。详见 §12.7。其余功能同 v3.2.0。
 
 - **已发布 v3.2.0**：tag `v3.2.0` = main `bb9cb49`。Release：https://github.com/w32394045-dotcom/teldrive-portable/releases/tag/v3.2.0 ，资产 `Teldrive-Setup-3.2.0.exe`（约 20.5MB）、`teldrive-2-win64.zip`（约 26.7MB）、`SHA256SUMS`；release run #14、ci run #10 success。**新增：托盘常驻**（发布版 `-H=windowsgui` 无控制台；左键托盘打开浏览器，右键 复制链接/打开浏览器/退出；`--autostart` 静默托盘；WM_CLOSE/安装升级优雅退出；CLI 子命令仍可用）；**WebDAV**：独立 `teldrive.exe elevated-helper webdav-prereq` UAC 提权 helper（直接写注册表+Service Manager 重启 WebClient，无临时 PowerShell 脚本，主程序始终普通权限）、`mount_requires_standard_user` 明确错误码+五语言提示、成功请求不再误记 `webdav.request_failed error=<nil>`；**损坏本地源文件立即 discarded 不重试**；包含 v3.1.1 上传面板计数修复。详见 §12.6。
 
@@ -374,3 +376,13 @@ whenToUse: 任何涉及 Teldrive Portable v3 / 去 PostgreSQL / SQLite 迁移 / 
   - 用户已确认按“完全退出管理员版 → 正常启动 → 挂载”成功；独立 helper 未在自动化中实际点 UAC（只验证非提权运行 helper 返回错误且退出码 1）。
 - **本机源文件损坏不重试**：`jobs.queue.go` 增 `nonRetryableError`/`isNonRetryable`，`finishFailed` 遇到直接 `discarded`；`UploadSourceWorker.Work` 对本机 local 源 `os.PathError`/`read source: read <path>`/Windows 损坏文本包成 nonRetryable（`isLocalSourceReadFailure`），网络/限流仍重试。用户案例 `D:\Onimai.BDMV.Scans\...\Scans\12.png` 读取报 `The file or directory is corrupted and unreadable`，曾重试 5 次约 20 分钟最终 discarded；其余 90 个完成。加单测 `TestLocalSourceReadFailureIsNonRetryableButNetworkIsNot`。
 - **验证**：`go build ./...`、vet、`go test -count=1 -short ./...`（35 包 ok）、UI tsc+vite build；`go run ./cmd/teldrive elevated-helper webdav-prereq` 非提权返回 1；GUI-subsystem `version` 退出码 0；托盘冒烟（从 LOCALAPPDATA 副本）通过；v3.1.1 release #13、v3.2.0 release #14 / ci #10 success。
+
+### 12.7 v3.2.1（2026-12-31 21:20）：局域网地址选中 FlClash 虚拟网卡
+
+- 用户反馈“局域网那个无法打开”。只读检查：服务监听 `:: :18787`、`networkAllowed=true`、三档 Windows 防火墙均为关闭、`http://192.168.56.1:18787/health/live` 本机可达；但 `/api/system/status` 的 `networkUrl` 是 `http://198.18.0.1:18787/`。网卡：`以太网` 192.168.56.1 = VirtualBox Host-Only、`FlClash` 198.18.0.1 = FlClash Tunnel、`WLAN` 192.168.101.80 = Marvell 真实无线网卡。手机打不开 198.18.0.1 是必然。**不是防火墙问题，是通告地址选错。**
+- 原 `internal/app/system.go interfaceIPv4s()` 按 `net.Interfaces()` 顺序取第一个 IPv4；首项是虚拟网卡。修复：
+  - `internal/app/network_filter.go`：`looksLikeVirtualAdapter(description)`（关键词 + TUN/TAP/VPN/META 单词匹配，不匹配无关词）；`usableLANIPv4` 只排除回环/链路本地/组播/未指定，**不排除任何 198.18/100.64 或家庭网段**（用户明确提醒不要写死局域网 IP/网段）。
+  - `internal/app/network_windows.go`：`platformInterfaceIPv4s()` 用 `windows.GetAdaptersAddresses(AF_INET, GAA_FLAG_INCLUDE_GATEWAYS)`，只取 OperStatus Up 且 IfType 6(Ethernet)/71(WiFi)，按 Description/FriendlyName 排除虚拟网卡，收集 `FirstUnicastAddress` 中可用 IPv4，优先 `FirstGatewayAddress != nil` 的网卡，否则物理网卡兜底。`network_other.go` 为非 Windows 回退（net.Interfaces + usableLANIPv4）。`system.go interfaceIPv4s()` 改调 `platformInterfaceIPv4s()`。
+  - 单测 `network_filter_test.go`：虚拟描述（FlClash Tunnel/Wintun/VirtualBox/VMware/Hyper-V/Tailscale/Clash Meta）拒绝、真实描述接受；`198.18.0.1` 本身不因网段被排除，私有任意网段可用。
+  - 本机构建 console exe 临时数据目录/18816 实测 `/api/system/status`：`networkUrl=http://192.168.101.80:18816/`，证明选中 WLAN；真实用户端口 18787 待更新后同样生效。
+- 发布：commit `c6a9601` push main + tag `v3.2.1`；ci run #12（52971278280）、release run #15（52971284574）success；资产已核对。用户尚未确认安装 v3.2.1 后手机实际打开。
