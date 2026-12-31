@@ -9,6 +9,21 @@ whenToUse: 任何涉及 Teldrive Portable v3 / 去 PostgreSQL / SQLite 迁移 / 
 > 用户已明确同意做这次大改，全部功能必须保留。用户对现有 GUI 和 PostgreSQL 极度不满（"越用越恶心"）。
 > 本 skill 是压缩会话后的唯一权威上下文；开工前通读，改完代码同步更新本文件。
 
+## 快速接手（2026-12-31 最新状态，先读这段）
+
+- **已发布 v3.0.1**：tag `v3.0.1` = commit `7404dc4`（main 最新，已推送）。Release：https://github.com/w32394045-dotcom/teldrive-portable/releases/tag/v3.0.1 ，资产 `Teldrive-Setup-3.0.1.exe`（20.0MB）、`teldrive-2-win64.zip`（26.0MB）、`SHA256SUMS`。CI：release run #11 success、ci run #5 success（运行记录 id：52766898081 / 52766891560）。v3.0.0（tag 已移到 bb94271）同样发布成功。
+- **v3.0.1 内容** = v3.0.0 全部重写 + 登录限流 UX 修复：Telegram 406 `PHONE_PASSWORD_FLOOD` / 420 `FLOOD_WAIT_<n>` → HTTP 429 `login_rate_limited`（带 `Retry-After` 如有），前端五语言提示等待且不要反复点击；验证码错误/过期→422 `telegram_code_invalid`；2FA 密码错→401 `telegram_password_invalid`。
+- **用户最近一次操作**：在 v3.0.1 上尝试手机号登录时出现 406 `PHONE_PASSWORD_FLOOD`（截图见会话历史）；已说明这是 Telegram 对账号的临时风控，需等待（一般至少 15–30 分钟，严重时数小时），期间不要再点“发送验证码”，可尝试 QR 码登录。**尚不知道用户重试后是否登录成功**。不是数据丢失或服务故障。
+- **机器/环境**：旧 v2.6 包仍在 `C:\Users\ptfm\Downloads\teldrive-2-win64 (4)\teldrive-2-win64\`（12-30 时 `teldrive.exe` PID 5376 在跑；勿动用户目录、勿杀其 postgres）；v3 数据目录 `%LOCALAPPDATA%\Teldrive\`；`repro/` 已清理。仓库仍有大量无关未跟踪文件（ci-lab、nyaasi-onimai*、plugins、tools 下大量旧日志/截图/脚本/actionlint、asar-read.mjs 等）——只 `git add` 任务文件。本地无 Inno Setup（ISCC 未装），Setup 编译由 CI 完成。
+- **下一步优先级**：
+  1. 跟进用户 Telegram 登录结果；若还失败看新截图或 `%LOCALAPPDATA%\Teldrive\logs\teldrive.log`（区分限流/验证码/2FA/网络）。
+  2. 前端 UX 改版（§11）：欢迎/onboarding（数据目录说明）、设置按任务分组、通知中心（待批准设备/备份结果/上传失败）、网页内“退出 Teldrive”/数据目录管理、上传队列续传体验；UI 目前仍是 v2 时代 React 页面（已有五语言）。
+  3. P0/P1 剩余：Windows 防火墙规则（局域网手机访问）、DPAPI 保护金库口令/本地凭据与数据目录 ACL、优雅退出/命名互斥单实例/网页退出入口、诊断包与日志脱敏、上传临时文件清理、HTTP 超时/panic recover 细化。
+  4. 真实端到端验证：真实 Telegram 账号登录/上传/下载/备份上传到频道/恢复；Windows 资源管理器实际 WebDAV 挂载（net use 逻辑已有单测，未真机端到端）；有真实数据的旧 PG 库导入（目前只验证过旧库 users=0 的路径）。
+  5. 旧版 JSON 设置迁移（backup.json / webdav.json / vault / lanaccess / gui.json 从旧包 data 到新数据目录）；当前只沿用旧 config.toml + 导入数据库表。
+  6. 发布新版本：改 `.github/release-notes.md` → 提交 → push main → `git tag -a vX.Y.Z -m ... && git push origin vX.Y.Z`（若移动已有 tag：`git tag -f -a <tag> -m ... <commit>` + `git push -f origin <tag>`）；release workflow 会重建 UI→build/vet/test→teldrive.exe→bundle/zip/verify→Inno Setup→SHA256SUMS→gh release assets。
+- 详细架构、实现决策、踩坑、待办见下文 §0–§12；用户级记忆技能另见 `teldrive-memory`（`C:\Users\ptfm\.dsh\skills\teldrive-memory\SKILL.md`）。
+
 ## 0. 用户确认的最终决策（不要再问，直接照做）
 
 1. **删除 `teldrive-gui.exe`** 和整个原生窗口/托盘/自绘窗口方案。不引入 WebView2，不做浏览器套壳。
@@ -312,3 +327,12 @@ whenToUse: 任何涉及 Teldrive Portable v3 / 去 PostgreSQL / SQLite 迁移 / 
 - 前端：`ui/src/api/errors.ts` 的 `userMessage` 优先按 code 判断：`login_rate_limited`（有 Retry-After 秒数则换算分钟并提示等待 N 分钟，否则提示等待几分钟且不要反复点击）、`telegram_code_invalid`、`telegram_password_invalid`（复用已有翻译 "That password was not accepted. Try again."）。`ui/src/i18n/messages/{zh-CN,zh-TW,ja,ko}.json` 新增 3 条翻译（en 使用 key 本身）。
 - 测试：`internal/logingateway/errors_test.go`（406/420→限流、RetryAfter=125s、无关错误不变）、`internal/api/login_errors_test.go`（429+Retry-After 头/body code、无 hint 仍 429、验证码错→422 telegram_code_invalid、密码错→401）。`go test ./internal/logingateway ./internal/api ./internal/authn` 通过；`tsc --noEmit` 通过。
 - 发布：更新 `.github/release-notes.md` 为 v3.0.1（顶部写明登录限流修复与等待建议），提交并打 tag **v3.0.1** 触发 release（CI 会先重建 UI，再打 exe/Setup/SHA256SUMS 并发布）；用户需等 release run 成功后再下载 v3.0.1。v3.0.0 资产仍是可用的完整版本（仅缺此登录错误提示）。
+
+### 12.4 v3.0.1 发布终态与交接（2026-12-31 17:42 核对）
+
+- **确认结果（GitHub API 实际查询）**：Release `v3.0.1` 已发布且非 draft/prerelease；资产名与大小：`SHA256SUMS` 180 B、`teldrive-2-win64.zip` 27,255,630 B、`Teldrive-Setup-3.0.1.exe` 20,987,829 B；资产 digest 记录 zip=`sha256:462cc370…`、Setup=`sha256:65dc0eaaf…`（完整值在 GitHub Release/资产 API）。Actions：`release-windows` run #11（id 52766898081，tag v3.0.1）success；`ci` run #5（id 52766891560，main `7404dc4`）success。
+- **git 状态**：main 最新 `7404dc4 fix(auth): friendly Telegram login rate-limit handling (PHONE_PASSWORD_FLOOD)`，tag `v3.0.1` 指向它；tag `v3.0.0` 指向 `bb94271`；此前 `0082940`（skill 文档）、`974dd8b`（ci gofmt advisory）、`bb94271`（sqlc.slice 修复 + SQLite 查询集成测试）均已在 main。工作区中任务文件无未提交修改（只余无关 untracked 文件）。本轮 2026-12-31 仅更新了 `.dsh/skills/teldrive-v3-migration/SKILL.md`（尚未 git commit/push，属文档改动；如需同步 main 可只 add 该文件后 commit+push）。
+- **本地构建/测试事实（供后续回归基线）**：`go build ./...`、`go vet ./internal/... ./cmd/...`、`go test -count=1 -short ./...`（34 包 ok）在登录修复后全过；`node node_modules/typescript/bin/tsc --noEmit -p tsconfig.json` 通过；`node node_modules/vite/bin/vite.js build` 本地构建成功（ui/dist 未入库，由 CI 重新构建）；`gofmt -l internal cmd` 已格式化 sqlcgen 生成物，CI 仍把 gofmt 设为 advisory（Windows CRLF 假阳性）。
+- **需记住的用户体验/产品要求**：用户明确把交互体验放第一位——删除 GUI 后所有状态、提醒、设置必须在网页里优雅完成；不再只列“修什么 bug”，要落地 onboarding、通知中心、设置分组、网页退出/数据管理、上传续传等 §11 清单。用户希望直接动手、用 CI 验证（“你直接在CI跑就可以了”），中文沟通，不要空泛复述。
+- **用户对签名/分发的决策**：保留绿色 zip，同时必须有 Setup 安装包；不签名但必须如实说明 SmartScreen；发布页推荐 Setup，附 SHA256SUMS；不声称已签名。Setup 由 Inno Setup 在 CI 的 windows-latest 上自动定位 ISCC（choco install innosetup）编译，本机未装。
+- **操作约束**：不要动用户正在用的旧 v2.6 便携包/其 PostgreSQL（Downloads 里的 (4)，以及 (2)(3) 旧包；只可复制/读取）；实验用工作区或临时数据目录并清理；不要提交无关未跟踪文件；不要泄露 `C:\Users\ptfm\.dsh\github.json` 的 token（仅用 PowerShell 读出做 git extraheader / GitHub 工具）。
