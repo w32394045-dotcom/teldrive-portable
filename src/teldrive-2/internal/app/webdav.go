@@ -204,7 +204,7 @@ func isVaultPath(path string) bool {
 // isDesktopPath matches the native-shell API, again by exact literal.
 func isDesktopPath(path string) bool {
 	switch path {
-	case desktopDownloadsPath, desktopFolderPath, desktopSavePath:
+	case desktopDownloadsPath, desktopFolderPath, desktopSavePath, desktopUploadPickPath:
 		return true
 	default:
 		return false

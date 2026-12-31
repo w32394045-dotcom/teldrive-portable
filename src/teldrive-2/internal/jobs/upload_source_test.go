@@ -8,6 +8,8 @@ import (
 	"path/filepath"
 	"testing"
 	"time"
+
+	"github.com/tgdrive/teldrive/v2/internal/db/sqlcgen"
 )
 
 func TestParseUploadSize(t *testing.T) {
@@ -101,6 +103,53 @@ func TestExpandLocalSourceRecursesAndFilters(t *testing.T) {
 	}
 	if len(files) != 1 || files[0].DestinationPath != "backup/keep.bin" || files[0].Size != 10 {
 		t.Fatalf("expanded files = %#v", files)
+	}
+}
+
+func TestPickedLocalSourceReadsOutsideImportRootsAndKeepsFolderName(t *testing.T) {
+	t.Parallel()
+	root := t.TempDir()
+	folder := filepath.Join(root, "照片 2026")
+	if err := os.MkdirAll(filepath.Join(folder, "nested"), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(folder, "nested", "a.jpg"), []byte("album"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	worker := &UploadBatchWorker{} // no configured background-import roots
+	filter, err := newUploadFilter(nil, "", "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	files, err := worker.expand(context.Background(), UploadSource{
+		Type: "picked_local", Path: folder, DestinationPath: "照片 2026",
+	}, nil, filter)
+	if err != nil {
+		t.Fatalf("picked source rejected: %v", err)
+	}
+	if len(files) != 1 || files[0].DestinationPath != "照片 2026/nested/a.jpg" || files[0].Size != 5 {
+		t.Fatalf("expanded picked files = %#v", files)
+	}
+	// Ordinary background-import sources still require an allowed root.
+	if _, err := worker.expand(context.Background(), UploadSource{
+		Type: "local", Path: folder, DestinationPath: "照片 2026",
+	}, nil, filter); err == nil {
+		t.Fatal("local background import must still require configured roots")
+	}
+}
+
+func TestNormalizeUploadConflictPolicy(t *testing.T) {
+	t.Parallel()
+	if got, err := normalizeUploadConflictPolicy(""); err != nil || got != sqlcgen.NameConflictPolicyReplace {
+		t.Fatalf("empty policy = %q, %v; want legacy replace default", got, err)
+	}
+	for _, value := range []string{"fail", "replace", "rename"} {
+		if got, err := normalizeUploadConflictPolicy(value); err != nil || string(got) != value {
+			t.Fatalf("policy %q = %q, %v", value, got, err)
+		}
+	}
+	if _, err := normalizeUploadConflictPolicy("overwrite"); err == nil {
+		t.Fatal("unknown conflict policy must fail")
 	}
 }
 

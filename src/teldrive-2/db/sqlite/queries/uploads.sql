@@ -66,7 +66,7 @@ WHERE user_id = sqlc.arg(user_id)
   AND name = sqlc.arg(name)
   AND expected_size = sqlc.arg(expected_size)
   AND encryption = sqlc.arg(encryption)
-  AND conflict_policy = 'replace'
+  AND conflict_policy = sqlc.arg(conflict_policy)
   AND expires_at > td_now()
   AND state = 'open'
   AND mime_type IS sqlc.narg(mime_type)

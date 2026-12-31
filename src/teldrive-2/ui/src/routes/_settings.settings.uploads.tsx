@@ -1,26 +1,75 @@
 import { Label, ListBox, NumberField, Select, Switch } from "@heroui/react";
+import { useMutation, useQuery } from "@tanstack/react-query";
 import { createFileRoute } from "@tanstack/react-router";
 import { useRef, useState } from "react";
+import { toast } from "sonner";
+import { queryKeys } from "@/api/query-keys";
+import { currentUserQueryOptions } from "@/auth/queries";
 import { SettingsPageHeader, SettingsRow, SettingsSection } from "@/components/settings-layout";
+import { desktopSettingsQueryOptions, updateDesktopSettings } from "@/features/desktop/config";
 import { MAX_PART_SIZE_MIB, normalizePartSizeMiB, useUploadStore } from "@/features/uploads/store";
 import { t } from "@/i18n";
+import { getQueryClient } from "@/lib/queryClient";
+import { userMessage } from "@/api/errors";
 
 export const Route = createFileRoute("/_settings/settings/uploads")({ component: UploadSettings });
 
 function UploadSettings() {
   const settings = useUploadStore((state) => state.settings);
   const setSettings = useUploadStore((state) => state.setSettings);
+  const { data: currentUser } = useQuery(currentUserQueryOptions());
+  const canManageDesktop = Boolean(currentUser?.capabilities.includes("system.manageUsers"));
+  const desktopSettings = useQuery({
+    ...desktopSettingsQueryOptions(),
+    enabled: canManageDesktop,
+  });
+  const updateUploadMode = useMutation({
+    mutationFn: (uploadMode: "backend" | "browser") => updateDesktopSettings({ uploadMode }),
+    onSuccess: (saved) => {
+      getQueryClient().setQueryData(queryKeys.desktopSettings, saved);
+    },
+    onError: (error) => {
+      toast.error(t("The upload setting could not be saved"), { description: userMessage(error) });
+    },
+  });
+  const uploadMode = desktopSettings.data?.uploadMode ?? "backend";
 
   return (
     <div className="space-y-6">
       <SettingsPageHeader
         title={t("Uploads")}
-        description={t("Browser upload concurrency, encryption, conflict handling, and multipart sizing.")}
+        description={t("Upload concurrency, encryption, conflict handling, and multipart sizing.")}
       />
       <SettingsSection
         title={t("Upload behavior")}
-        description={t("These preferences are stored in this browser and apply to new uploads.")}
+        description={t("These preferences apply to new uploads.")}
       >
+        {canManageDesktop ? <SettingsRow label={t("Upload method")}>
+          <Select
+            aria-label={t("Upload method")}
+            selectedKey={uploadMode}
+            isDisabled={updateUploadMode.isPending}
+            onSelectionChange={(key) => {
+              const next = String(key);
+              if (next === "backend" || next === "browser") updateUploadMode.mutate(next);
+            }}
+          >
+            <Select.Trigger>
+              <Select.Value />
+              <Select.Indicator />
+            </Select.Trigger>
+            <Select.Popover>
+              <ListBox>
+                <ListBox.Item id="backend" textValue={t("Backend upload")}>
+                  {t("Backend upload")}
+                </ListBox.Item>
+                <ListBox.Item id="browser" textValue={t("Browser upload")}>
+                  {t("Browser upload")}
+                </ListBox.Item>
+              </ListBox>
+            </Select.Popover>
+          </Select>
+        </SettingsRow> : null}
         <SettingsRow
           label={t("Encryption")}
           description={t("Encrypt file parts with Teldrive's server-managed key before storage.")}

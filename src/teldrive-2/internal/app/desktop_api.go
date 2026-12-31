@@ -10,11 +10,14 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"sync"
 
 	"github.com/google/uuid"
 
 	"github.com/tgdrive/teldrive/v2/internal/authn"
+	"github.com/tgdrive/teldrive/v2/internal/catalog"
 	"github.com/tgdrive/teldrive/v2/internal/desktop"
+	"github.com/tgdrive/teldrive/v2/internal/jobs"
 	"github.com/tgdrive/teldrive/v2/internal/transfer"
 )
 
@@ -24,9 +27,10 @@ import (
 // same reason the OS integration does - they change this computer, not the
 // database.
 const (
-	desktopDownloadsPath = "/api/desktop/downloads"
-	desktopFolderPath    = "/api/desktop/folder"
-	desktopSavePath      = "/api/desktop/save"
+	desktopDownloadsPath  = "/api/desktop/downloads"
+	desktopFolderPath     = "/api/desktop/folder"
+	desktopSavePath       = "/api/desktop/save"
+	desktopUploadPickPath = "/api/desktop/upload/pick"
 
 	// maxSaveName bounds a filename taken from the database: filesystems cap
 	// names at 255 bytes, and one that long is a bug somewhere else.
@@ -44,6 +48,9 @@ type DesktopBridge interface {
 	// ChooseFolder asks the person at this computer for a directory, returning
 	// ok=false when they cancel.
 	ChooseFolder(title, initial string) (string, bool)
+	// ChooseFiles asks for one or more files on this computer. The returned
+	// paths are exactly what the person selected in the native dialog.
+	ChooseFiles(title, initial string) ([]string, error)
 }
 
 // desktopHandler serves the shell's preferences and the save-to-this-computer
@@ -54,7 +61,10 @@ type desktopHandler struct {
 	store      *desktop.SettingsStore
 	shell      DesktopBridge
 	downloader *transfer.Downloader
+	jobs       *jobs.Runtime
+	catalog    *catalog.Service
 	logger     *slog.Logger
+	pickerMu   sync.Mutex
 }
 
 type desktopConfig struct {
@@ -62,6 +72,8 @@ type desktopConfig struct {
 	shell       DesktopBridge
 	downloader  *transfer.Downloader
 	authService *authn.Service
+	jobs        *jobs.Runtime
+	catalog     *catalog.Service
 	logger      *slog.Logger
 }
 
@@ -77,6 +89,8 @@ func newDesktopHandler(config desktopConfig) (*desktopHandler, error) {
 		store:      config.store,
 		shell:      config.shell,
 		downloader: config.downloader,
+		jobs:       config.jobs,
+		catalog:    config.catalog,
 		logger:     config.logger,
 	}, nil
 }
@@ -89,6 +103,8 @@ func (h *desktopHandler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		h.serveFolder(w, r)
 	case desktopSavePath:
 		h.serveSave(w, r)
+	case desktopUploadPickPath:
+		h.serveUploadPick(w, r)
 	default:
 		writeJSONMessage(w, http.StatusNotFound, "not_found", "Unknown desktop endpoint.")
 	}
@@ -104,6 +120,7 @@ func (h *desktopHandler) authorize(w http.ResponseWriter, r *http.Request) (int6
 type desktopSettingsResponse struct {
 	DownloadDir  string `json:"downloadDir"`
 	AskEveryTime bool   `json:"askEveryTime"`
+	UploadMode   string `json:"uploadMode"`
 	// CanChoose says whether a native folder picker is available at all, so the
 	// page can hide a button that would do nothing.
 	CanChoose bool `json:"canChoose"`
@@ -116,6 +133,7 @@ func (h *desktopHandler) settingsResponse() desktopSettingsResponse {
 	return desktopSettingsResponse{
 		DownloadDir:  settings.DownloadDir,
 		AskEveryTime: settings.AskEveryTime,
+		UploadMode:   desktop.NormalizeUploadMode(settings.UploadMode),
 		CanChoose:    h.shell != nil,
 		DefaultDir:   desktop.DefaultDownloadDir(),
 	}
@@ -132,6 +150,7 @@ func (h *desktopHandler) serveSettings(w http.ResponseWriter, r *http.Request) {
 		var body struct {
 			DownloadDir  *string `json:"downloadDir"`
 			AskEveryTime *bool   `json:"askEveryTime"`
+			UploadMode   *string `json:"uploadMode"`
 		}
 		if err := json.NewDecoder(io.LimitReader(r.Body, configBodyLimit)).Decode(&body); err != nil {
 			writeJSONMessage(w, http.StatusBadRequest, "invalid_request",
@@ -145,13 +164,22 @@ func (h *desktopHandler) serveSettings(w http.ResponseWriter, r *http.Request) {
 		if body.AskEveryTime != nil {
 			settings.AskEveryTime = *body.AskEveryTime
 		}
+		if body.UploadMode != nil {
+			mode := strings.ToLower(strings.TrimSpace(*body.UploadMode))
+			if mode != desktop.UploadModeBackend && mode != desktop.UploadModeBrowser {
+				writeJSONMessage(w, http.StatusBadRequest, "invalid_request",
+					`uploadMode must be "backend" or "browser".`)
+				return
+			}
+			settings.UploadMode = mode
+		}
 		if err := h.store.Set(settings); err != nil {
 			h.logger.Error("desktop.settings_write", "error", err)
 			writeJSONMessage(w, http.StatusInternalServerError, "write_failed",
 				"The download folder could not be saved: "+err.Error())
 			return
 		}
-		h.logger.Info("desktop.settings", "downloadDir", settings.DownloadDir, "askEveryTime", settings.AskEveryTime)
+		h.logger.Info("desktop.settings", "downloadDir", settings.DownloadDir, "askEveryTime", settings.AskEveryTime, "uploadMode", settings.UploadMode)
 		writeJSON(w, http.StatusOK, h.settingsResponse())
 	default:
 		w.Header().Set("Allow", "GET, PUT")

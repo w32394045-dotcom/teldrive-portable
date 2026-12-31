@@ -318,6 +318,8 @@ func New(ctx context.Context, cfg config.Config, dependencies Dependencies) (*Ap
 		shell:       dependencies.Desktop,
 		downloader:  downloader,
 		authService: authService,
+		jobs:        jobRuntime,
+		catalog:     catalogService,
 		logger:      dependencies.Logger,
 	})
 	if err != nil {

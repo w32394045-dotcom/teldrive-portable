@@ -12,8 +12,10 @@ import { BackgroundUploadDialog } from "@/components/background-upload-dialog";
 import { AppDialog } from "@/components/dialogs/app-dialog";
 import { isPreviewable } from "@/components/file-preview-dialog";
 import { Page, PageContent } from "@/components/page";
-import { saveFileToComputer } from "@/features/desktop/config";
+import { desktopSettingsQueryOptions, saveFileToComputer } from "@/features/desktop/config";
 import { systemStatusQueryOptions } from "@/features/system/status";
+import { isLocalMachineBrowser, pickBackendUpload, useBackendUploadStore } from "@/features/uploads/backend";
+import { filesFromClipboard, filesFromDropItems } from "@/features/uploads/browser-intake";
 import { useUploadStore } from "@/features/uploads/store";
 import { t, tPlural } from "@/i18n";
 import PasteIcon from "~icons/gravity-ui/arrow-right-to-square";
@@ -80,6 +82,11 @@ export function FileManagerPage({
   // Saving to this computer only exists when the drive is served by the native
   // shell; the server reports that, and the action is hidden otherwise.
   const { data: systemStatus } = useQuery(systemStatusQueryOptions());
+  const canManageDesktop = Boolean(currentUser?.capabilities.includes("system.manageUsers"));
+  const { data: desktopSettings } = useQuery({
+    ...desktopSettingsQueryOptions(),
+    enabled: canManageDesktop,
+  });
   const desktopAvailable = systemStatus?.desktop === true;
   const saveToComputer = useMutation({
     mutationFn: saveFileToComputer,
@@ -132,6 +139,14 @@ export function FileManagerPage({
   const secondaryUploadFilesTriggerRef = useRef<HTMLButtonElement>(null);
   const secondaryUploadFolderTriggerRef = useRef<HTMLButtonElement>(null);
   const enqueue = useUploadStore((state) => state.enqueue);
+  const uploadSettings = useUploadStore((state) => state.settings);
+  const noteBackendBatch = useBackendUploadStore((state) => state.noteBatch);
+  const [uploadStarting, setUploadStarting] = useState(false);
+  const useBackendUpload =
+    desktopAvailable &&
+    canManageDesktop &&
+    isLocalMachineBrowser() &&
+    (desktopSettings?.uploadMode ?? "backend") === "backend";
   const fileActions = useFileActions();
   const pending = operationPending || fileActions.pending;
 
@@ -436,6 +451,51 @@ export function FileManagerPage({
     }
   };
 
+  // Ctrl+V with OS files or a screenshot on the clipboard is an upload. The
+  // browser hides their original paths, so this deliberately uses the browser
+  // upload pipeline; Teldrive's own copied items still paste as file actions.
+  useEffect(() => {
+    const onPaste = (event: ClipboardEvent) => {
+      if (event.defaultPrevented) return;
+      if (
+        searchMode ||
+        folderDialogOpen ||
+        renameFile ||
+        destination ||
+        shareFile ||
+        previewFile ||
+        pasteConflictPane ||
+        backgroundUploadOpen
+      ) {
+        return;
+      }
+      const target = event.target;
+      if (target instanceof HTMLElement) {
+        if (isEditableTarget(target) || target.closest('[role="dialog"]')) return;
+      }
+      const pane = activePaneRef.current;
+      const location = pane === "secondary" && search.split ? secondaryLocation : primaryLocation;
+      const hasClipboardFiles = Array.from(event.clipboardData?.items ?? []).some(
+        (item) => item.kind === "file",
+      );
+      if (hasClipboardFiles) {
+        event.preventDefault();
+        void filesFromClipboard(event.clipboardData).then((batch) => {
+          if (batch.files.length > 0) {
+            enqueue(batch.files, location.parentId, location.path, batch.relativePaths);
+          }
+        });
+        return;
+      }
+      if (hasClipboard) {
+        event.preventDefault();
+        void pasteClipboard(pane);
+      }
+    };
+    document.addEventListener("paste", onPaste);
+    return () => document.removeEventListener("paste", onPaste);
+  });
+
   const navigateToParent = (pane: PaneId) => {
     const location = paneLocation(pane);
     if (location.path === "/") return;
@@ -478,11 +538,6 @@ export function FileManagerPage({
       if (!searchMode && command && key === "x" && selectedFiles.length > 0) {
         event.preventDefault();
         stageClipboard("cut", pane);
-        return;
-      }
-      if (!searchMode && command && key === "v" && hasClipboard) {
-        event.preventDefault();
-        void pasteClipboard(pane);
         return;
       }
       if (event.key === "F2" && singleSelectedFile) {
@@ -556,6 +611,43 @@ export function FileManagerPage({
     }
   };
 
+  const startUpload = async (pane: PaneId, kind: "files" | "folder") => {
+    setActivePane(pane);
+    const location = paneLocation(pane);
+    const fileTrigger =
+      pane === "secondary" && search.split
+        ? secondaryUploadFilesTriggerRef
+        : primaryUploadFilesTriggerRef;
+    const folderTrigger =
+      pane === "secondary" && search.split
+        ? secondaryUploadFolderTriggerRef
+        : primaryUploadFolderTriggerRef;
+    if (!useBackendUpload) {
+      (kind === "files" ? fileTrigger : folderTrigger).current?.click();
+      return;
+    }
+    if (uploadStarting) return;
+    setUploadStarting(true);
+    try {
+      const picked = await pickBackendUpload({
+        kind,
+        destination: location.path,
+        parentId: location.parentId,
+        encryption: uploadSettings.encryption,
+        conflictPolicy: uploadSettings.conflictPolicy,
+        partSize: Math.min(uploadSettings.preferredPartSize, 2000 * 1024 * 1024),
+        partConcurrency: Math.max(1, Math.min(16, uploadSettings.concurrency)),
+      });
+      noteBackendBatch(picked);
+    } catch (error) {
+      if (normalizeApiError(error).code !== "cancelled") {
+        toast.error(t("Upload could not be started"), { description: userMessage(error) });
+      }
+    } finally {
+      setUploadStarting(false);
+    }
+  };
+
   const renderToolbar = (pane: PaneId) => {
     if (searchMode) return undefined;
     const location = paneLocation(pane);
@@ -607,8 +699,8 @@ export function FileManagerPage({
               aria-label={t("Upload")}
               onAction={(key) => {
                 setActivePane(pane);
-                if (key === "files") uploadFilesTriggerRef.current?.click();
-                if (key === "folder") uploadFolderTriggerRef.current?.click();
+                if (key === "files") void startUpload(pane, "files");
+                if (key === "folder") void startUpload(pane, "folder");
                 if (key === "background") setBackgroundUploadOpen(true);
               }}
             >
@@ -799,10 +891,10 @@ export function FileManagerPage({
           getDropOperation={() => "copy"}
           className="flex min-h-0 min-w-0 flex-1 flex-col overflow-x-hidden outline-none"
           onDrop={async (event) => {
-            const dropped = await Promise.all(
-              event.items.filter((item) => item.kind === "file").map((item) => item.getFile()),
-            );
-            if (dropped.length) enqueue(dropped, location.parentId, location.path);
+            const batch = await filesFromDropItems(event.items);
+            if (batch.files.length) {
+              enqueue(batch.files, location.parentId, location.path, batch.relativePaths);
+            }
           }}
         >
           {({ isDropTarget }) => (

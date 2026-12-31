@@ -20,6 +20,7 @@ const SAVE_PATH = "/desktop/save";
 const settingsSchema = z.object({
   downloadDir: z.string(),
   askEveryTime: z.boolean(),
+  uploadMode: z.enum(["backend", "browser"]).catch("backend"),
   canChoose: z.boolean(),
   defaultDir: z.string().optional(),
 });
@@ -49,6 +50,7 @@ export async function fetchDesktopSettings(): Promise<DesktopSettings> {
 export async function updateDesktopSettings(patch: {
   downloadDir?: string;
   askEveryTime?: boolean;
+  uploadMode?: "backend" | "browser";
 }): Promise<DesktopSettings> {
   return parse(
     await apiFetch(DOWNLOADS_PATH, {

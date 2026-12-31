@@ -1,6 +1,18 @@
 import { Button, Card, Chip, ProgressBar } from "@heroui/react";
+import { useQuery } from "@tanstack/react-query";
 import { type CSSProperties, useState } from "react";
 import { Button as AriaButton, Tree, TreeItem, TreeItemContent } from "react-aria-components";
+import { toast } from "sonner";
+import { userMessage } from "@/api/errors";
+import { currentUserQueryOptions } from "@/auth/queries";
+import {
+  cancelBackendUpload,
+  clearCompletedBackendUploads,
+  removeBackendUpload,
+  retryBackendUpload,
+  useBackendUploadStore,
+  useBackendUploadSync,
+} from "@/features/uploads/backend";
 import { type UploadTask, useUploadStore } from "@/features/uploads/store";
 import { FileTypeIcon } from "@/features/files/file-type-icon";
 import UploadIcon from "~icons/gravity-ui/arrow-up-from-line";
@@ -102,6 +114,65 @@ function TaskActions({ task }: { task: UploadTask }) {
   const retry = useUploadStore((state) => state.retry);
   const cancel = useUploadStore((state) => state.cancel);
   const remove = useUploadStore((state) => state.remove);
+  const [pending, setPending] = useState(false);
+  const run = async (action: () => Promise<unknown>) => {
+    if (pending) return;
+    setPending(true);
+    try {
+      await action();
+    } catch (error) {
+      toast.error(userMessage(error));
+    } finally {
+      setPending(false);
+    }
+  };
+
+  if (task.backend) {
+    if (!task.jobId) return null;
+    const jobId = task.jobId;
+    if (task.status === "completed" || task.status === "cancelled" || task.status === "failed") {
+      return (
+        <div className="ml-auto flex shrink-0 items-center gap-0.5">
+          {task.status !== "completed" ? (
+            <Button
+              isIconOnly
+              size="sm"
+              variant="ghost"
+              isDisabled={pending}
+              aria-label={t("Resume {{name}}", { name: task.name })}
+              onPress={() => void run(() => retryBackendUpload(jobId))}
+            >
+              <PlayIcon className="size-3.5" />
+            </Button>
+          ) : null}
+          <Button
+            isIconOnly
+            size="sm"
+            variant="ghost"
+            isDisabled={pending}
+            aria-label={t("Remove {{name}}", { name: task.name })}
+            onPress={() => removeBackendUpload(task)}
+          >
+            <TrashIcon className="size-3.5" />
+          </Button>
+        </div>
+      );
+    }
+    return (
+      <div className="ml-auto flex shrink-0 items-center gap-0.5">
+        <Button
+          isIconOnly
+          size="sm"
+          variant="ghost"
+          isDisabled={pending}
+          aria-label={t("Cancel {{name}}", { name: task.name })}
+          onPress={() => void run(() => cancelBackendUpload(jobId))}
+        >
+          <CloseIcon className="size-3.5" />
+        </Button>
+      </div>
+    );
+  }
 
   return (
     <div className="ml-auto flex shrink-0 items-center gap-0.5">
@@ -224,8 +295,16 @@ function UploadTreeItem({ node, root = false }: { node: UploadNode; root?: boole
 }
 
 export function UploadShelf() {
-  const tasks = useUploadStore((state) => state.tasks);
-  const clearCompleted = useUploadStore((state) => state.clearCompleted);
+  const browserTasks = useUploadStore((state) => state.tasks);
+  const clearBrowserCompleted = useUploadStore((state) => state.clearCompleted);
+  const backendTasks = useBackendUploadStore((state) => state.tasks);
+  const { data: user } = useQuery(currentUserQueryOptions());
+  useBackendUploadSync(Boolean(user));
+  const tasks = [...browserTasks, ...backendTasks];
+  const clearCompleted = () => {
+    clearBrowserCompleted();
+    clearCompletedBackendUploads();
+  };
   const [expanded, setExpanded] = useState(true);
   if (tasks.length === 0) return null;
 

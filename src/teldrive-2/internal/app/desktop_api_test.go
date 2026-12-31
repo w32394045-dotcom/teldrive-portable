@@ -140,6 +140,7 @@ func TestDesktopTargetDirAsksWhenItShould(t *testing.T) {
 // stubBridge answers the picker without a screen.
 type stubBridge struct {
 	answer func() (string, bool)
+	files  func() ([]string, error)
 }
 
 func (b stubBridge) ChooseFolder(string, string) (string, bool) {
@@ -147,4 +148,11 @@ func (b stubBridge) ChooseFolder(string, string) (string, bool) {
 		return "", false
 	}
 	return b.answer()
+}
+
+func (b stubBridge) ChooseFiles(string, string) ([]string, error) {
+	if b.files == nil {
+		return nil, desktop.ErrPickerCancelled
+	}
+	return b.files()
 }

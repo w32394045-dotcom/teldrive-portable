@@ -438,26 +438,27 @@ WHERE user_id = ?1
   AND name = ?3
   AND expected_size = ?4
   AND encryption = ?5
-  AND conflict_policy = 'replace'
+  AND conflict_policy = ?6
   AND expires_at > td_now()
   AND state = 'open'
-  AND mime_type IS ?6
+  AND mime_type IS ?7
   AND (
-    ?7 = 0
-    OR abs((julianday(mod_time) - julianday(?8)) * 86400.0) <= 1
+    ?8 = 0
+    OR abs((julianday(mod_time) - julianday(?9)) * 86400.0) <= 1
   )
 ORDER BY created_at DESC, id DESC
 `
 
 type FindResumableUploadSessionsParams struct {
-	UserID       int64       `json:"user_id"`
-	ParentID     pgtype.UUID `json:"parent_id"`
-	Name         string      `json:"name"`
-	ExpectedSize int64       `json:"expected_size"`
-	Encryption   bool        `json:"encryption"`
-	MimeType     pgtype.Text `json:"mime_type"`
-	HasModTime   interface{} `json:"has_mod_time"`
-	ModTime      interface{} `json:"mod_time"`
+	UserID         int64                      `json:"user_id"`
+	ParentID       pgtype.UUID                `json:"parent_id"`
+	Name           string                     `json:"name"`
+	ExpectedSize   int64                      `json:"expected_size"`
+	Encryption     bool                       `json:"encryption"`
+	ConflictPolicy dbtypes.NameConflictPolicy `json:"conflict_policy"`
+	MimeType       pgtype.Text                `json:"mime_type"`
+	HasModTime     interface{}                `json:"has_mod_time"`
+	ModTime        interface{}                `json:"mod_time"`
 }
 
 func (q *Queries) FindResumableUploadSessions(ctx context.Context, arg FindResumableUploadSessionsParams) ([]*UploadSession, error) {
@@ -467,6 +468,7 @@ func (q *Queries) FindResumableUploadSessions(ctx context.Context, arg FindResum
 		arg.Name,
 		arg.ExpectedSize,
 		arg.Encryption,
+		arg.ConflictPolicy,
 		arg.MimeType,
 		arg.HasModTime,
 		arg.ModTime,

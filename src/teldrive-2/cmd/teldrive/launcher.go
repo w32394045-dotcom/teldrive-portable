@@ -32,6 +32,10 @@ func (shellBridge) ChooseFolder(title, initial string) (string, bool) {
 	return desktop.ChooseFolder(title, initial)
 }
 
+func (shellBridge) ChooseFiles(title, initial string) ([]string, error) {
+	return desktop.ChooseFiles(title, initial)
+}
+
 // launchBundled starts Teldrive from teldrive.exe regardless of where the
 // executable sits: it makes sure the fixed data directory has a config and
 // keys, opens the SQLite database (creating it only when absent), starts the

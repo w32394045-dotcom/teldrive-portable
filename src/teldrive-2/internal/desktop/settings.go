@@ -13,6 +13,14 @@ import (
 // database and the vault, inside the folder a person copies to another machine.
 const settingsFileName = "gui.json"
 
+const (
+	// UploadModeBackend lets the local service read files chosen in the native
+	// computer picker directly, without the browser sending their contents.
+	UploadModeBackend = "backend"
+	// UploadModeBrowser keeps the original browser-driven multipart upload.
+	UploadModeBrowser = "browser"
+)
+
 // Settings is what the shell remembers about this computer.
 type Settings struct {
 	// DownloadDir is where "save to this computer" writes files.
@@ -20,6 +28,18 @@ type Settings struct {
 	// AskEveryTime makes every save show the folder picker first. It is the
 	// setting somebody wants when they keep files in different places.
 	AskEveryTime bool `json:"askEveryTime"`
+	// UploadMode selects who drives a new upload: the local service reading the
+	// file directly, or the browser sending multipart requests. Missing in older
+	// files, and therefore defaults to UploadModeBackend.
+	UploadMode string `json:"uploadMode,omitempty"`
+}
+
+// NormalizeUploadMode maps missing or unrecognised values to the safe default.
+func NormalizeUploadMode(value string) string {
+	if strings.EqualFold(strings.TrimSpace(value), UploadModeBrowser) {
+		return UploadModeBrowser
+	}
+	return UploadModeBackend
 }
 
 // DefaultDownloadDir is where a person expects a downloaded file to land.
@@ -63,7 +83,7 @@ func (s *SettingsStore) Load() error {
 	}
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	s.settings = Settings{DownloadDir: DefaultDownloadDir()}
+	s.settings = Settings{DownloadDir: DefaultDownloadDir(), UploadMode: UploadModeBackend}
 	raw, err := os.ReadFile(s.path)
 	if err != nil {
 		if errors.Is(err, os.ErrNotExist) {
@@ -81,6 +101,7 @@ func (s *SettingsStore) Load() error {
 		s.settings.DownloadDir = stored.DownloadDir
 	}
 	s.settings.AskEveryTime = stored.AskEveryTime
+	s.settings.UploadMode = NormalizeUploadMode(stored.UploadMode)
 	s.loaded = true
 	return nil
 }
@@ -88,7 +109,7 @@ func (s *SettingsStore) Load() error {
 // Get returns the current settings.
 func (s *SettingsStore) Get() Settings {
 	if s == nil {
-		return Settings{DownloadDir: DefaultDownloadDir()}
+		return Settings{DownloadDir: DefaultDownloadDir(), UploadMode: UploadModeBackend}
 	}
 	s.mu.Lock()
 	defer s.mu.Unlock()
@@ -103,6 +124,7 @@ func (s *SettingsStore) Set(settings Settings) error {
 		return errors.New("no settings to store")
 	}
 	settings.DownloadDir = strings.TrimSpace(settings.DownloadDir)
+	settings.UploadMode = NormalizeUploadMode(settings.UploadMode)
 	if settings.DownloadDir != "" {
 		if err := os.MkdirAll(settings.DownloadDir, 0o755); err != nil {
 			return err

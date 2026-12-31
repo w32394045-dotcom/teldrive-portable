@@ -32,7 +32,9 @@ func ChooseFolder(title, initial string) (string, bool) {
 	}
 
 	buffer := make([]uint16, 1024)
+	owner, _, _ := procGetForegroundWindow.Call()
 	info := browseInfoW{
+		hwndOwner:      owner,
 		pidlRoot:       root,
 		ulFlags:        0x00000001 | 0x00000040 | 0x00000010, // FS dirs, new style, edit box
 		pszDisplayName: &buffer[0],

@@ -202,7 +202,7 @@ func TestCoreQueriesAgainstSQLite(t *testing.T) {
 		t.Fatalf("CreateUploadSession: %+v err=%v", session, err)
 	}
 	resumable, err := q.FindResumableUploadSessions(ctx, sqlcgen.FindResumableUploadSessionsParams{
-		UserID: 10, ParentID: session.ParentID, Name: "big.bin", ExpectedSize: 100, Encryption: false,
+		UserID: 10, ParentID: session.ParentID, Name: "big.bin", ExpectedSize: 100, Encryption: false, ConflictPolicy: dbtypes.NameConflictPolicyReplace,
 		MimeType: session.MimeType, HasModTime: true, ModTime: session.ModTime,
 	})
 	if err != nil || len(resumable) != 1 {

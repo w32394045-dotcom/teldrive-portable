@@ -73,6 +73,10 @@ type UploadBatchArgs struct {
 	PartConcurrency int               `json:"part_concurrency,omitempty"`
 	ChunkSize       int64             `json:"chunk_size,omitempty"`
 	Encryption      bool              `json:"encryption,omitempty"`
+	// ConflictPolicy controls what happens when the destination already has a
+	// file with this name. Empty keeps the original background-import default
+	// (replace), so queued jobs from before this field existed behave the same.
+	ConflictPolicy string `json:"conflict_policy,omitempty"`
 }
 
 func (UploadBatchArgs) Kind() string { return UploadBatchKind }
@@ -101,6 +105,7 @@ type UploadSourceArgs struct {
 	PartConcurrency int              `json:"part_concurrency"`
 	ChunkSize       int64            `json:"chunk_size"`
 	Encryption      bool             `json:"encryption,omitempty"`
+	ConflictPolicy  string           `json:"conflict_policy,omitempty"`
 }
 
 func (UploadSourceArgs) Kind() string { return UploadSourceKind }
@@ -167,7 +172,7 @@ func (w *UploadBatchWorker) Work(ctx context.Context, job *Task[UploadBatchArgs]
 			return err
 		}
 		for _, file := range files {
-			args := UploadSourceArgs{BatchID: batchID, SourceIndex: index, UserID: job.Args.UserID, ParentID: parentID, Source: file, PartConcurrency: partConcurrency, ChunkSize: chunkSize, Encryption: job.Args.Encryption}
+			args := UploadSourceArgs{BatchID: batchID, SourceIndex: index, UserID: job.Args.UserID, ParentID: parentID, Source: file, PartConcurrency: partConcurrency, ChunkSize: chunkSize, Encryption: job.Args.Encryption, ConflictPolicy: job.Args.ConflictPolicy}
 			insertParams = append(insertParams, InsertManyParams{Args: args})
 			index++
 		}
@@ -225,6 +230,12 @@ func (w *UploadBatchWorker) expand(ctx context.Context, source UploadSource, def
 			return nil, err
 		}
 		return expandLocalSource(source, batchFilter)
+	case "picked_local":
+		// These paths came from the native picker owned by this server, not from
+		// a request body. They are intentionally not limited to the configured
+		// background-import roots: a person sitting at this computer may pick
+		// any file their Windows account can read.
+		return expandLocalSource(source, batchFilter)
 	case "http":
 		file, err := inspectHTTPSource(ctx, w.httpClient, source, defaults)
 		if err != nil {
@@ -271,6 +282,10 @@ func (w *UploadSourceWorker) Work(ctx context.Context, job *Task[UploadSourceArg
 	if job.Args.PartConcurrency > 16 {
 		return fmt.Errorf("%w: part concurrency exceeds 16", errInvalidUploadSource)
 	}
+	conflictPolicy, err := normalizeUploadConflictPolicy(job.Args.ConflictPolicy)
+	if err != nil {
+		return err
+	}
 	chunkSize, err := normalizeUploadChunkSize(job.Args.ChunkSize)
 	if err != nil {
 		return err
@@ -297,7 +312,7 @@ func (w *UploadSourceWorker) Work(ctx context.Context, job *Task[UploadSourceArg
 		if existing.Kind != sqlcgen.FileKindFile {
 			return uploads.ErrNameConflict
 		}
-		if existing.Size.Valid && existing.Size.Int64 == job.Args.Source.Size && job.Args.Source.HasModTime && modTimesEqual(existing.ModTime.Time, job.Args.Source.ModTime) && existing.MimeType.Valid && existing.MimeType.String == job.Args.Source.MIMEType {
+		if conflictPolicy == sqlcgen.NameConflictPolicyReplace && existing.Size.Valid && existing.Size.Int64 == job.Args.Source.Size && job.Args.Source.HasModTime && modTimesEqual(existing.ModTime.Time, job.Args.Source.ModTime) && existing.MimeType.Valid && existing.MimeType.String == job.Args.Source.MIMEType {
 			output := UploadSourceOutput{Path: job.Args.Source.DestinationPath, SourceType: job.Args.Source.Type, Stage: "skipped", Reason: "destination_matches", Progress: 100, TotalBytes: job.Args.Source.Size, UpdatedAt: time.Now().UTC()}
 			if client != nil && job.JobRow != nil {
 				return recordOutput(ctx, output)
@@ -308,12 +323,12 @@ func (w *UploadSourceWorker) Work(ctx context.Context, job *Task[UploadSourceArg
 		return fmt.Errorf("resolve upload destination: %w", err)
 	}
 
-	session, storedParts, err := w.findResumableUpload(ctx, job.Args.UserID, parentID, name, job.Args.Source, job.Args.Encryption)
+	session, storedParts, err := w.findResumableUpload(ctx, job.Args.UserID, parentID, name, job.Args.Source, job.Args.Encryption, conflictPolicy)
 	if err != nil {
 		return err
 	}
 	if session == nil {
-		input := uploads.CreateInput{UserID: job.Args.UserID, ParentID: parentID, Name: name, ExpectedSize: job.Args.Source.Size, MIMEType: optionalString(job.Args.Source.MIMEType), ModTime: job.Args.Source.ModTime, ConflictPolicy: sqlcgen.NameConflictPolicyReplace, Encryption: job.Args.Encryption, PartSize: chunkSize}
+		input := uploads.CreateInput{UserID: job.Args.UserID, ParentID: parentID, Name: name, ExpectedSize: job.Args.Source.Size, MIMEType: optionalString(job.Args.Source.MIMEType), ModTime: job.Args.Source.ModTime, ConflictPolicy: conflictPolicy, Encryption: job.Args.Encryption, PartSize: chunkSize}
 		if input.Encryption {
 			if w.activeKeyVersion <= 0 {
 				return transfer.ErrEncryptionKey
@@ -507,14 +522,26 @@ func normalizeUploadChunkSize(value int64) (int64, error) {
 	return min(aligned, maxUploadChunk), nil
 }
 
-func (w *UploadSourceWorker) findResumableUpload(ctx context.Context, userID int64, parentID *uuid.UUID, name string, source UploadFileSource, encryption bool) (*sqlcgen.UploadSession, map[int32]int64, error) {
+func normalizeUploadConflictPolicy(value string) (sqlcgen.NameConflictPolicy, error) {
+	switch policy := sqlcgen.NameConflictPolicy(strings.TrimSpace(value)); policy {
+	case "":
+		// Older background-import jobs predate the field and replaced files.
+		return sqlcgen.NameConflictPolicyReplace, nil
+	case sqlcgen.NameConflictPolicyFail, sqlcgen.NameConflictPolicyReplace, sqlcgen.NameConflictPolicyRename:
+		return policy, nil
+	default:
+		return "", fmt.Errorf("%w: invalid conflict policy", errInvalidUploadSource)
+	}
+}
+
+func (w *UploadSourceWorker) findResumableUpload(ctx context.Context, userID int64, parentID *uuid.UUID, name string, source UploadFileSource, encryption bool, conflictPolicy sqlcgen.NameConflictPolicy) (*sqlcgen.UploadSession, map[int32]int64, error) {
 	modTime := pgtype.Timestamptz{}
 	if source.HasModTime {
 		modTime = dbtypes.Time(source.ModTime)
 	}
 	sessions, err := w.queries.FindResumableUploadSessions(ctx, sqlcgen.FindResumableUploadSessionsParams{
 		UserID: userID, ParentID: dbtypes.OptionalUUID(parentID), Name: name,
-		ExpectedSize: source.Size, Encryption: encryption, MimeType: dbtypes.OptionalText(optionalString(source.MIMEType)),
+		ExpectedSize: source.Size, Encryption: encryption, ConflictPolicy: dbtypes.NameConflictPolicy(conflictPolicy), MimeType: dbtypes.OptionalText(optionalString(source.MIMEType)),
 		HasModTime: source.HasModTime, ModTime: modTime,
 	})
 	if err != nil {

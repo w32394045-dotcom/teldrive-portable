@@ -5,6 +5,7 @@ import type { FileEntry, NameConflictPolicy, UploadPart, UploadSession } from "@
 import { newClientId } from "@/features/shared/client-id";
 import { newIdempotencyKey } from "@/features/shared/idempotency";
 import { t } from "@/i18n";
+import { invalidateFilesAfterUpload } from "./invalidation";
 
 export type UploadTaskStatus =
   | "queued"
@@ -32,6 +33,9 @@ export type UploadTask = {
   fileId?: string;
   error?: string;
   createdAt: number;
+  /** Present for uploads driven by a durable server-side job. */
+  jobId?: string;
+  backend?: boolean;
 };
 
 export type UploadSettings = {
@@ -44,7 +48,7 @@ export type UploadSettings = {
 type UploadState = {
   tasks: UploadTask[];
   settings: UploadSettings;
-  enqueue: (files: File[], parentId?: string, path?: string) => void;
+  enqueue: (files: File[], parentId?: string, path?: string, relativePaths?: string[]) => void;
   retry: (taskId: string) => void;
   pause: (taskId: string) => void;
   cancel: (taskId: string) => Promise<void>;
@@ -128,18 +132,20 @@ discardLegacyPersistedTasks();
 export const useUploadStore = create<UploadState>((set, get) => ({
   tasks: [],
   settings: readSettings(),
-  enqueue(input, parentId, path = "/") {
+  enqueue(input, parentId, path = "/", relativePaths) {
     const batchId = newClientId();
-    const relativePaths = input.map((file) => file.webkitRelativePath || file.name);
-    const rootNames = new Set(relativePaths.map((relativePath) => relativePath.split("/")[0]));
-    const isDirectory = relativePaths.some((relativePath) => relativePath.includes("/"));
+    const paths = input.map(
+      (file, index) => relativePaths?.[index] || file.webkitRelativePath || file.name,
+    );
+    const rootNames = new Set(paths.map((relativePath) => relativePath.split("/")[0]));
+    const isDirectory = paths.some((relativePath) => relativePath.includes("/"));
     const batchName =
       isDirectory && rootNames.size === 1
-        ? relativePaths[0].split("/")[0]
+        ? paths[0].split("/")[0]
         : `${input.length} ${input.length === 1 ? "file" : "files"}`;
-    const added = input.map<UploadTask>((file) => {
+    const added = input.map<UploadTask>((file, index) => {
       const id = newClientId();
-      const relativePath = file.webkitRelativePath || file.name;
+      const relativePath = paths[index];
       files.set(id, file);
       return {
         id,
@@ -521,6 +527,7 @@ async function runTask(taskId: string) {
         uploadId: session.id,
         fileId: session.fileId,
       });
+      void invalidateFilesAfterUpload();
       return;
     }
     if (session.state !== "open")
@@ -576,6 +583,7 @@ async function runTask(taskId: string) {
       fileId: completed.id,
       error: undefined,
     });
+    void invalidateFilesAfterUpload();
   } catch (error) {
     if (controller.signal.aborted) {
       // Only the run that still owns the controller may report "paused";
