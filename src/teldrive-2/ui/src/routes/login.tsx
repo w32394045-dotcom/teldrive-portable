@@ -29,7 +29,6 @@ import {
   setKeepSignedIn as setKeepSignedInPreference,
 } from "@/auth/keep-signed-in";
 import { NetworkAccessPanel } from "@/features/lan/NetworkAccessPanel";
-import { readDeviceToken } from "@/features/lan/request";
 import { t } from "@/i18n";
 import { LocaleSelect } from "@/i18n/LocaleSelect";
 
@@ -117,7 +116,12 @@ function LoginPage() {
    * the drive has refused everything, and the panel has to be there before there
    * is an error to react to.
    */
-  const networkDevice = !telegramAvailable && readDeviceToken() === null;
+  const remoteOrigin = !telegramAvailable;
+  // A device on the LAN asks the computer for approval. Once approved it uses
+  // the owner's identity directly, so the API-key form is only a deliberate
+  // fallback for people who actually have a key -- never a second login step.
+  const [remoteKeyMode, setRemoteKeyMode] = useState(false);
+  const networkDevice = remoteOrigin && !remoteKeyMode;
   const [method, setMethod] = useState<Method>(telegramAvailable ? "phone" : "key");
   const [step, setStep] = useState<Step>("phone");
   const [flowId, setFlowId] = useState("");
@@ -303,14 +307,22 @@ function LoginPage() {
         <Card className="w-full max-w-md border border-border bg-surface/90 shadow-xl">
           <Card.Header className="block px-6 pt-6">
             <Card.Title>
-              {telegramAvailable ? t("Sign in to Teldrive") : t("Sign in with an API key")}
+              {telegramAvailable
+                ? t("Sign in to Teldrive")
+                : networkDevice
+                  ? t("Access this drive from this device")
+                  : t("Sign in with an API key")}
             </Card.Title>
             <Card.Description>
               {telegramAvailable
                 ? t("Use your Telegram account, or an API key issued for this machine.")
-                : t(
-                    "This drive is published through a gateway. Sign in with an API key issued by its owner.",
-                  )}
+                : networkDevice
+                  ? t(
+                      "This device connects directly to the Teldrive backend on the computer that owns this drive.",
+                    )
+                  : t(
+                      "This drive is published through a gateway. Sign in with an API key issued by its owner.",
+                    )}
             </Card.Description>
           </Card.Header>
           <Card.Content className="space-y-5 px-6 pb-6">
@@ -318,7 +330,9 @@ function LoginPage() {
               // A device on the network that holds no approval cannot use any of
               // this form, so offering it would only be a dead end. What it can
               // do is ask.
-              <NetworkAccessPanel />
+              <NetworkAccessPanel
+                onUseApiKey={remoteOrigin ? () => setRemoteKeyMode(true) : undefined}
+              />
             ) : telegramAvailable ? (
               <Tabs
                 selectedKey={method}

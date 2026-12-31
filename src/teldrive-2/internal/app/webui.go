@@ -71,7 +71,13 @@ func (h webUIHandler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	}
 	// The content type and cache policy always describe the requested file, not
 	// the compressed sibling that may end up carrying it on the wire.
-	if contentType := mime.TypeByExtension(path.Ext(stat.Name())); contentType != "" {
+	contentType := mime.TypeByExtension(path.Ext(stat.Name()))
+	// Windows' MIME registry (and older Go snapshots) can report `.webmanifest`
+	// as text/plain. Browsers expect the registered web-app manifest type.
+	if strings.EqualFold(path.Ext(stat.Name()), ".webmanifest") {
+		contentType = "application/manifest+json"
+	}
+	if contentType != "" {
 		w.Header().Set("Content-Type", contentType)
 	}
 	setWebUICacheControl(w, stat.Name())
@@ -115,6 +121,8 @@ func (h webUIHandler) servePrecompressed(w http.ResponseWriter, r *http.Request,
 func setWebUICacheControl(w http.ResponseWriter, name string) {
 	switch {
 	case name == "index.html":
+		w.Header().Set("Cache-Control", "no-cache")
+	case name == "sw.js" || name == "manifest.webmanifest" || name == "offline.html":
 		w.Header().Set("Cache-Control", "no-cache")
 	case strings.Contains(name, "-"):
 		w.Header().Set("Cache-Control", "public, max-age=31536000, immutable")

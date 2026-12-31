@@ -30,6 +30,10 @@ const (
 	// registry because it is a different decision: who may reach the port, and
 	// whether the port is reachable at all.
 	lanNetworkPath = "/api/lan/network"
+	// lanLeavePath is how an approved device gives up its own access. The
+	// credential is revoked server-side and the HttpOnly cookie is cleared, so
+	// "log out" on a phone is the same act as revoking it from the computer.
+	lanLeavePath = "/api/lan/leave"
 	// lanPathPrefix is what the dispatcher matches; the handler then routes
 	// internally, because these paths carry an id and cannot be exact literals.
 	lanPathPrefix = "/api/lan/"
@@ -82,6 +86,8 @@ func (h *lanHandler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		h.serveClaim(w, r)
 	case r.URL.Path == lanNetworkPath:
 		h.serveNetwork(w, r)
+	case r.URL.Path == lanLeavePath:
+		h.serveLeave(w, r)
 	case r.URL.Path == lanDevicesPath:
 		h.serveDevices(w, r)
 	case strings.HasPrefix(r.URL.Path, lanDevicePrefix):
@@ -89,6 +95,40 @@ func (h *lanHandler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	default:
 		writeJSONMessage(w, http.StatusNotFound, "not_found", "Unknown local-network endpoint.")
 	}
+}
+
+func (h *lanHandler) serveLeave(w http.ResponseWriter, r *http.Request) {
+	if r.Method != http.MethodPost {
+		w.Header().Set("Allow", "POST")
+		writeJSONMessage(w, http.StatusMethodNotAllowed, "method_not_allowed", "Use POST.")
+		return
+	}
+	deviceID := ""
+	for _, credential := range deviceCredentials(r) {
+		if device, ok := h.store.Authenticate(credential); ok {
+			deviceID = device.ID
+			break
+		}
+	}
+	if deviceID != "" {
+		if _, err := h.store.Revoke(deviceID); err != nil {
+			h.logger.Error("lan.leave_failed", "error", err)
+			writeJSONMessage(w, http.StatusInternalServerError, "leave_failed", err.Error())
+			return
+		}
+		h.logger.Info("lan.device_left", "device", deviceID)
+	}
+	http.SetCookie(w, &http.Cookie{
+		Name:     deviceCookieName,
+		Value:    "",
+		Path:     "/",
+		MaxAge:   -1,
+		Expires:  time.Unix(1, 0).UTC(),
+		HttpOnly: true,
+		Secure:   requestIsSecure(r),
+		SameSite: http.SameSiteLaxMode,
+	})
+	writeJSON(w, http.StatusOK, map[string]any{"left": true})
 }
 
 type lanRequestResponse struct {
@@ -181,6 +221,10 @@ func (h *lanHandler) serveClaim(w http.ResponseWriter, r *http.Request) {
 	response := lanClaimResponse{State: string(device.State)}
 	if claimed {
 		response.Token = token
+		// The phone uses the header for its explicit API calls and this HttpOnly
+		// cookie for browser-native media, downloads and PWA fetches. Approval is
+		// therefore one login for the entire backend, not just the JSON client.
+		setDeviceCookie(w, r, token)
 	}
 	writeJSON(w, http.StatusOK, response)
 }
@@ -204,7 +248,7 @@ type lanDevicesResponse struct {
 // serveNetwork reads and changes whether the drive is reachable from the network.
 func (h *lanHandler) serveNetwork(w http.ResponseWriter, r *http.Request) {
 	if _, ok := authorizeManager(w, r, h.auth,
-		"Only an instance owner or administrator can change network access."); !ok {
+		"Only an instance owner or administrator can change network access.", h.store); !ok {
 		return
 	}
 	switch r.Method {
@@ -238,7 +282,7 @@ func (h *lanHandler) serveNetwork(w http.ResponseWriter, r *http.Request) {
 // serveDevices is the owner's view: everything waiting, and everything decided.
 func (h *lanHandler) serveDevices(w http.ResponseWriter, r *http.Request) {
 	if _, ok := authorizeManager(w, r, h.auth,
-		"Only an instance owner or administrator can manage local-network access."); !ok {
+		"Only an instance owner or administrator can manage local-network access.", h.store); !ok {
 		return
 	}
 	if r.Method != http.MethodGet {
@@ -266,7 +310,7 @@ func (h *lanHandler) devicesResponse() lanDevicesResponse {
 // serveDevice approves, refuses or forgets one device.
 func (h *lanHandler) serveDevice(w http.ResponseWriter, r *http.Request) {
 	approverID, ok := authorizeManager(w, r, h.auth,
-		"Only an instance owner or administrator can manage local-network access.")
+		"Only an instance owner or administrator can manage local-network access.", h.store)
 	if !ok {
 		return
 	}

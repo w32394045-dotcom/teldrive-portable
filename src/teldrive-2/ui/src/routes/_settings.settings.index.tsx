@@ -1,11 +1,14 @@
 import { Button, Chip, Spinner } from "@heroui/react";
-import { createFileRoute, useNavigate } from "@tanstack/react-router";
+import { createFileRoute, Link, useNavigate } from "@tanstack/react-router";
 import { toast } from "sonner";
 import { $api } from "@/api/client";
 import { userMessage } from "@/api/errors";
 import { clearApiKey } from "@/auth/api-key";
 import { useCurrentUser } from "@/auth/use-current-user";
 import { SettingsPageHeader, SettingsRow, SettingsSection } from "@/components/settings-layout";
+import { PwaInstallPanel } from "@/components/pwa-install-panel";
+import { isLocalOrigin } from "@/auth/api-key";
+import { leaveDevice } from "@/features/lan/request";
 import { getQueryClient } from "@/lib/queryClient";
 import LogoutIcon from "~icons/gravity-ui/arrow-right-from-square";
 import { t } from "@/i18n";
@@ -41,6 +44,12 @@ function AccountSettings() {
     // Drop the stored API key first: it is the credential a key-based session
     // actually holds, and the cookie logout has nothing to revoke in that case.
     clearApiKey();
+    if (!isLocalOrigin()) {
+      await leaveDevice();
+      getQueryClient().clear();
+      await navigate({ to: "/login", search: { redirect: "/files" }, replace: true });
+      return;
+    }
     try {
       await logout.mutateAsync({});
     } catch (error) {
@@ -54,6 +63,27 @@ function AccountSettings() {
 
   return (
     <div className="space-y-6">
+      <nav aria-label={t("More places")} className="grid grid-cols-3 gap-2 lg:hidden">
+        <Link
+          to="/storage"
+          className="rounded-2xl border border-border bg-surface px-3 py-3 text-center text-sm font-medium"
+        >
+          {t("Storage")}
+        </Link>
+        <Link
+          to="/trash"
+          className="rounded-2xl border border-border bg-surface px-3 py-3 text-center text-sm font-medium"
+        >
+          {t("Trash")}
+        </Link>
+        <Link
+          to="/shared-with-me"
+          search={{ path: "/", query: "", view: "list" }}
+          className="rounded-2xl border border-border bg-surface px-3 py-3 text-center text-sm font-medium"
+        >
+          {t("Shared with me")}
+        </Link>
+      </nav>
       <SettingsPageHeader
         title={t("Account")}
         description={t("Your authenticated Teldrive profile, storage usage, and current session.")}
@@ -111,6 +141,14 @@ function AccountSettings() {
         <SettingsRow label={t("Open uploads")}>
           <p className="text-right font-mono text-sm">{stats.data.openUploads.toLocaleString()}</p>
         </SettingsRow>
+      </SettingsSection>
+      <SettingsSection
+        title={t("Install Teldrive as an app")}
+        description={t("Use Teldrive from your home screen with its own app window.")}
+      >
+        <div className="px-5 py-4">
+          <PwaInstallPanel />
+        </div>
       </SettingsSection>
     </div>
   );

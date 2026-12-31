@@ -288,6 +288,9 @@ func hasSessionCookie(r *http.Request) bool {
 	if cookie, err := r.Cookie(refreshCookieName); err == nil && strings.TrimSpace(cookie.Value) != "" {
 		return true
 	}
+	if cookie, err := r.Cookie(deviceCookieName); err == nil && strings.TrimSpace(cookie.Value) != "" {
+		return true
+	}
 	return false
 }
 
@@ -295,7 +298,9 @@ func hasExplicitAPICredential(r *http.Request) bool {
 	if r == nil {
 		return false
 	}
-	return strings.TrimSpace(r.Header.Get("Authorization")) != "" || strings.TrimSpace(r.Header.Get("X-API-Key")) != ""
+	return strings.TrimSpace(r.Header.Get("Authorization")) != "" ||
+		strings.TrimSpace(r.Header.Get("X-API-Key")) != "" ||
+		strings.TrimSpace(r.Header.Get(deviceHeader)) != ""
 }
 
 func isSameOriginBrowserRequest(r *http.Request) bool {

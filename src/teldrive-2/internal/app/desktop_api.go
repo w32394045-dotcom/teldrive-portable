@@ -18,6 +18,7 @@ import (
 	"github.com/tgdrive/teldrive/v2/internal/catalog"
 	"github.com/tgdrive/teldrive/v2/internal/desktop"
 	"github.com/tgdrive/teldrive/v2/internal/jobs"
+	"github.com/tgdrive/teldrive/v2/internal/lanaccess"
 	"github.com/tgdrive/teldrive/v2/internal/transfer"
 )
 
@@ -58,6 +59,7 @@ type DesktopBridge interface {
 // directory, which is a different kind of power from changing a setting.
 type desktopHandler struct {
 	auth       *authn.Service
+	devices    *lanaccess.Store
 	store      *desktop.SettingsStore
 	shell      DesktopBridge
 	downloader *transfer.Downloader
@@ -72,6 +74,7 @@ type desktopConfig struct {
 	shell       DesktopBridge
 	downloader  *transfer.Downloader
 	authService *authn.Service
+	devices     *lanaccess.Store
 	jobs        *jobs.Runtime
 	catalog     *catalog.Service
 	logger      *slog.Logger
@@ -86,6 +89,7 @@ func newDesktopHandler(config desktopConfig) (*desktopHandler, error) {
 	}
 	return &desktopHandler{
 		auth:       config.authService,
+		devices:    config.devices,
 		store:      config.store,
 		shell:      config.shell,
 		downloader: config.downloader,
@@ -114,7 +118,7 @@ func (h *desktopHandler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 // endpoints use.
 func (h *desktopHandler) authorize(w http.ResponseWriter, r *http.Request) (int64, bool) {
 	return authorizeManager(w, r, h.auth,
-		"只有实例所有者或管理员可以把文件保存到这台电脑。")
+		"只有实例所有者或管理员可以把文件保存到这台电脑。", h.devices)
 }
 
 type desktopSettingsResponse struct {

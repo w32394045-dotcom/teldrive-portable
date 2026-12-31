@@ -7,6 +7,7 @@ import (
 	"net/http"
 	"net/netip"
 	"strings"
+	"time"
 
 	"github.com/tgdrive/teldrive/v2/internal/lanaccess"
 	"github.com/tgdrive/teldrive/v2/internal/principal"
@@ -18,6 +19,12 @@ import (
 // existing authentication rather than beside it: one path that decides who a
 // caller is, not two that can disagree.
 const deviceHeader = "X-Teldrive-Device"
+
+// deviceCookieName keeps the approved credential in an HttpOnly cookie as well
+// as in localStorage. API calls carry the explicit header; browser-native
+// requests such as <img>, <video> and downloads cannot attach a header, so the
+// cookie makes those work exactly like they do on the machine itself.
+const deviceCookieName = "teldrive_device"
 
 // deviceAuthenticator lets an approved device act as the machine's own session.
 //
@@ -119,9 +126,11 @@ func (g *networkGuard) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		g.next.ServeHTTP(w, r)
 		return
 	}
-	if _, ok := g.devices.Authenticate(deviceCredential(r)); ok {
-		g.next.ServeHTTP(w, r)
-		return
+	for _, credential := range deviceCredentials(r) {
+		if _, ok := g.devices.Authenticate(credential); ok {
+			g.next.ServeHTTP(w, r)
+			return
+		}
 	}
 	g.log().Info("lan.request_refused", "path", r.URL.Path, "address", remoteHost(r))
 	writeJSONMessage(w, http.StatusForbidden, "device_not_approved",
@@ -162,18 +171,149 @@ func isGuardedPath(path string) bool {
 // Both headers are accepted because the two doors into this application are a
 // bearer token and an API key, and a device that picks the wrong one should not
 // be told to try again with no explanation.
-func deviceCredential(r *http.Request) string {
-	if value := strings.TrimSpace(r.Header.Get(deviceHeader)); value != "" {
-		return value
+//
+// All places a browser can put the credential are returned, not just the first
+// one: a stale header must not shadow a fresh HttpOnly cookie set by approval.
+func deviceCredentials(r *http.Request) []string {
+	if r == nil {
+		return nil
 	}
-	if value := strings.TrimSpace(r.Header.Get("X-Api-Key")); value != "" {
-		return value
+	values := make([]string, 0, 4)
+	add := func(value string) {
+		value = strings.TrimSpace(value)
+		if value == "" {
+			return
+		}
+		for _, existing := range values {
+			if existing == value {
+				return
+			}
+		}
+		values = append(values, value)
 	}
+	add(r.Header.Get(deviceHeader))
+	add(r.Header.Get("X-Api-Key"))
 	authorization := strings.TrimSpace(r.Header.Get("Authorization"))
 	if len(authorization) > 7 && strings.EqualFold(authorization[:7], "Bearer ") {
-		return strings.TrimSpace(authorization[7:])
+		add(authorization[7:])
 	}
-	return ""
+	if cookie, err := r.Cookie(deviceCookieName); err == nil {
+		add(cookie.Value)
+	}
+	return values
+}
+
+// deviceCredential is the single value used by legacy callers. It keeps the
+// explicit header ahead of the cookie; the guard and API bridge inspect every
+// value so a stale header can never hide a valid cookie.
+func deviceCredential(r *http.Request) string {
+	values := deviceCredentials(r)
+	if len(values) == 0 {
+		return ""
+	}
+	return values[0]
+}
+
+// deviceFromRequest resolves an approved device from any transport the browser
+// uses. It returns the owner identity the device borrows.
+func deviceFromRequest(r *http.Request, devices *lanaccess.Store) (principal.Identity, bool) {
+	if devices == nil {
+		return principal.Identity{}, false
+	}
+	owner := devices.OwnerUserID()
+	if owner <= 0 {
+		return principal.Identity{}, false
+	}
+	for _, credential := range deviceCredentials(r) {
+		if device, ok := devices.Authenticate(credential); ok {
+			return principal.Identity{
+				UserID: owner,
+				Roles:  []string{"owner"},
+				Source: "lan-device:" + device.ID,
+			}, true
+		}
+	}
+	return principal.Identity{}, false
+}
+
+// apiDeviceCredential lets the generated API see a device credential through
+// the API-key path it already understands. The device token is the same
+// credential first accepted by the guard; the wrapped authenticator resolves it
+// to the approving owner, so no second API-key login is required.
+func apiDeviceCredential(next http.Handler, devices *lanaccess.Store) http.Handler {
+	if next == nil {
+		return http.NotFoundHandler()
+	}
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		// A device approved before this cookie existed still holds its token in
+		// localStorage. The first API call that carries the explicit header
+		// bootstraps the cookie, so media and downloads work immediately without
+		// asking the owner to approve the device again.
+		if explicit := strings.TrimSpace(r.Header.Get(deviceHeader)); explicit != "" && devices != nil {
+			if _, ok := devices.Authenticate(explicit); ok {
+				if cookie, err := r.Cookie(deviceCookieName); err != nil || cookie.Value != explicit {
+					setDeviceCookie(w, r, explicit)
+				}
+			}
+		}
+		if strings.TrimSpace(r.Header.Get("X-Api-Key")) == "" &&
+			strings.TrimSpace(r.Header.Get("Authorization")) == "" {
+			token := strings.TrimSpace(r.Header.Get(deviceHeader))
+			if token == "" {
+				if cookie, err := r.Cookie(deviceCookieName); err == nil {
+					token = strings.TrimSpace(cookie.Value)
+				}
+			}
+			if token != "" {
+				clone := r.Clone(r.Context())
+				clone.Header.Set("X-Api-Key", token)
+				r = clone
+			}
+		}
+		next.ServeHTTP(w, r)
+	})
+}
+
+func setDeviceCookie(w http.ResponseWriter, r *http.Request, token string) {
+	const lifetime = 400 * 24 * time.Hour
+	http.SetCookie(w, &http.Cookie{
+		Name:     deviceCookieName,
+		Value:    token,
+		Path:     "/",
+		MaxAge:   int(lifetime / time.Second),
+		Expires:  time.Now().UTC().Add(lifetime),
+		HttpOnly: true,
+		Secure:   requestIsSecure(r),
+		SameSite: http.SameSiteLaxMode,
+	})
+}
+
+// deviceSessionCookieBridge presents a valid device token to legacy handlers
+// that only understand the ordinary browser session cookie. The generated API
+// already knows the device credential; the custom settings handlers (WebDAV
+// configuration, for example) read `teldrive_access` directly, so the bridge
+// lets them see the same already-approved identity without another login.
+func deviceSessionCookieBridge(next http.Handler, devices *lanaccess.Store) http.Handler {
+	if next == nil {
+		return http.NotFoundHandler()
+	}
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if _, err := r.Cookie(accessCookieName); err != nil && devices != nil {
+			token := ""
+			for _, credential := range deviceCredentials(r) {
+				if _, ok := devices.Authenticate(credential); ok {
+					token = credential
+					break
+				}
+			}
+			if token != "" {
+				clone := r.Clone(r.Context())
+				clone.AddCookie(&http.Cookie{Name: accessCookieName, Value: token})
+				r = clone
+			}
+		}
+		next.ServeHTTP(w, r)
+	})
 }
 
 // isLoopbackRequest reports whether the request came from this machine.

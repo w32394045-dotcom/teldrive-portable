@@ -47,12 +47,12 @@ export function FileSelectionToolbar({
   const selectedOnlyFiles = selectedFiles.every((file) => file.kind === "file");
 
   return (
-    <div className="pointer-events-none absolute inset-x-0 bottom-4 z-30 flex justify-center px-4">
+    <div className="pointer-events-none absolute inset-x-0 bottom-[calc(5.25rem+env(safe-area-inset-bottom))] z-30 flex justify-center px-3 lg:bottom-4">
       <fieldset
         aria-label={t("Selected file actions")}
-        className="pointer-events-auto flex max-w-full items-center gap-1.5 overflow-x-auto rounded-full border border-border bg-surface/95 p-1.5 shadow-xl backdrop-blur"
+        className="pointer-events-auto flex max-w-full flex-wrap items-center justify-center gap-1 overflow-hidden rounded-2xl border border-border bg-surface/95 p-1.5 shadow-xl backdrop-blur lg:flex-nowrap lg:gap-1.5 lg:rounded-full"
       >
-        <span className="shrink-0 rounded-full bg-accent/10 px-3 py-2 text-sm font-medium text-accent">
+        <span className="shrink-0 rounded-full bg-accent/10 px-2.5 py-1.5 text-xs font-medium text-accent lg:px-3 lg:py-2 lg:text-sm">
           {t("{{selectedCount}} selected", { selectedCount })}
         </span>
         {onCut ? (

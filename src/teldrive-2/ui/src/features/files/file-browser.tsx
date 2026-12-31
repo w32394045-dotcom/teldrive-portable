@@ -195,6 +195,7 @@ function FileCollection({
   onOpenContainingFolder?: (file: FileEntry) => void;
 }) {
   const grid = view === "grid";
+  const touchFirst = typeof window !== "undefined" && window.matchMedia("(pointer: coarse)").matches;
   const selectedKeys = selection?.selectedKeys ?? new Set<React.Key>();
   const hasSelection = selection ? selectedKeys === "all" || selectedKeys.size > 0 : false;
 
@@ -238,6 +239,15 @@ function FileCollection({
             <GridListItem
               id={file.id}
               textValue={file.name}
+              onClick={(event) => {
+                // A phone tap opens the item, matching the rest of the mobile
+                // app. Selection stays available through the check box (and
+                // desktop mouse clicks keep their existing select behaviour).
+                if (!touchFirst) return;
+                const target = event.target as HTMLElement | null;
+                if (target?.closest('[role="checkbox"], button')) return;
+                onOpen(file);
+              }}
               className={(state) =>
                 grid
                   ? [
@@ -399,6 +409,9 @@ function ListFile({
               className="lg:hidden"
             />
           ) : null}
+          <span className="mt-0.5 block text-[11px] text-muted sm:hidden">
+            {file.kind === "folder" ? t("Folder") : formatFileBytes(file.size ?? 0)}
+          </span>
         </div>
       </div>
       <span className="hidden text-xs text-muted sm:block">

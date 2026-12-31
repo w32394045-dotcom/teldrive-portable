@@ -23,7 +23,6 @@ import { useTheme } from "next-themes";
 import { type Ref, useEffect, useRef, useState } from "react";
 import { toast } from "sonner";
 import LogoutIcon from "~icons/gravity-ui/arrow-right-from-square";
-import MenuIcon from "~icons/gravity-ui/bars";
 import ChevronLeftIcon from "~icons/gravity-ui/chevron-left";
 import ChevronRightIcon from "~icons/gravity-ui/chevron-right";
 import StorageIcon from "~icons/gravity-ui/database";
@@ -35,13 +34,13 @@ import TasksIcon from "~icons/gravity-ui/list-ul";
 import SearchIcon from "~icons/gravity-ui/magnifier";
 import MoonIcon from "~icons/gravity-ui/moon";
 import SunIcon from "~icons/gravity-ui/sun";
-import CloseIcon from "~icons/gravity-ui/xmark";
 import { $api } from "../api/client";
 import { isDeviceNotApproved, isUnauthorized, userMessage } from "../api/errors";
-import { clearApiKey } from "../auth/api-key";
+import { clearApiKey, isLocalOrigin } from "../auth/api-key";
 import { currentUserQueryOptions } from "../auth/queries";
 import { UploadShelf } from "../components/upload-shelf";
-import { clearDeviceToken } from "../features/lan/request";
+import { MobileNav } from "../components/mobile-nav";
+import { clearDeviceToken, leaveDevice } from "../features/lan/request";
 import { getQueryClient } from "../lib/queryClient";
 import { t } from "@/i18n";
 
@@ -103,6 +102,13 @@ function Sidebar({
     // key-based session simply has nothing to revoke -- so an unauthorized
     // reply must not keep the user in.
     clearApiKey();
+    if (!isLocalOrigin()) {
+      await leaveDevice();
+      getQueryClient().clear();
+      onNavigate?.();
+      await navigate({ to: "/login", search: { redirect: "/files" }, replace: true });
+      return;
+    }
     try {
       await logout.mutateAsync({});
     } catch (error) {
@@ -245,12 +251,10 @@ function TopBar({
   collapsed,
   desktop,
   onToggleSidebar,
-  onOpenMobile,
 }: {
   collapsed: boolean;
   desktop: boolean;
   onToggleSidebar: () => void;
-  onOpenMobile: () => void;
 }) {
   const { resolvedTheme, setTheme } = useTheme();
   const navigate = useNavigate();
@@ -303,27 +307,40 @@ function TopBar({
   }, []);
 
   return (
-    <header className="flex h-16 shrink-0 items-center gap-3 border-b border-border bg-background/80 px-3 backdrop-blur-xl sm:px-5">
-      <Button
-        isIconOnly
-        variant="ghost"
-        size="sm"
-        className="size-9 rounded-xl"
-        onPress={desktop ? onToggleSidebar : onOpenMobile}
-        aria-label={
-          desktop ? (collapsed ? t("Expand sidebar") : t("Collapse sidebar")) : t("Open navigation")
-        }
-      >
-        {desktop ? (
-          collapsed ? (
+    <header
+      className={cn(
+        "flex shrink-0 items-center gap-2 border-b border-border bg-background/90 px-3 backdrop-blur-xl sm:gap-3 sm:px-5",
+        desktop ? "h-16" : "h-14",
+      )}
+    >
+      {desktop ? (
+        <Button
+          isIconOnly
+          variant="ghost"
+          size="sm"
+          className="size-9 rounded-xl"
+          onPress={onToggleSidebar}
+          aria-label={collapsed ? t("Expand sidebar") : t("Collapse sidebar")}
+        >
+          {collapsed ? (
             <ChevronRightIcon className="size-4" />
           ) : (
             <ChevronLeftIcon className="size-4" />
-          )
-        ) : (
-          <MenuIcon className="size-4" />
-        )}
-      </Button>
+          )}
+        </Button>
+      ) : (
+        <Link
+          to="/files"
+          search={{ path: "/", query: "", view: "list", split: false }}
+          aria-label="Teldrive"
+          className="flex shrink-0 items-center gap-2 rounded-lg px-0.5 py-1 text-foreground"
+        >
+          <span className="grid size-8 place-items-center rounded-[10px] bg-accent text-accent-foreground">
+            <LogoIcon className="size-4" />
+          </span>
+          <span className="text-sm font-semibold tracking-tight">Teldrive</span>
+        </Link>
+      )}
 
       <div className="hidden min-w-0 flex-1 md:block">
         <p className="truncate text-sm font-semibold sm:text-base">{t(title)}</p>
@@ -420,70 +437,49 @@ function Layout() {
   const [desktop, setDesktop] = useState(() =>
     typeof window === "undefined" ? true : window.innerWidth >= DESKTOP_BREAKPOINT,
   );
-  const [mobileOpen, setMobileOpen] = useState(false);
 
   useEffect(() => {
     const media = window.matchMedia(`(min-width: ${DESKTOP_BREAKPOINT}px)`);
     const update = () => {
       setDesktop(media.matches);
-      if (media.matches) setMobileOpen(false);
     };
     update();
     media.addEventListener("change", update);
     return () => media.removeEventListener("change", update);
   }, []);
 
-  useEffect(() => {
-    const handler = (event: KeyboardEvent) => {
-      if (event.key === "Escape") setMobileOpen(false);
-    };
-    window.addEventListener("keydown", handler);
-    return () => window.removeEventListener("keydown", handler);
-  }, []);
-
   if (pathname === "/login" || pathname.startsWith("/share/")) return <Outlet />;
+  if (!desktop) {
+    return (
+      <AriaRouterProvider
+        navigate={(path) => navigate({ to: String(path) })}
+        useHref={(path) => String(path)}
+      >
+        <div className="flex h-dvh w-full flex-col overflow-hidden bg-background text-foreground">
+          <div className="shrink-0" style={{ paddingTop: "env(safe-area-inset-top)" }}>
+            <TopBar collapsed={false} desktop={false} onToggleSidebar={() => undefined} />
+          </div>
+          <main className="min-w-0 flex-1 select-none overflow-y-auto overscroll-contain px-3 py-3 pb-[calc(6rem+env(safe-area-inset-bottom))]">
+            <Outlet />
+          </main>
+          <UploadShelf />
+          <MobileNav />
+        </div>
+      </AriaRouterProvider>
+    );
+  }
   return (
     <AriaRouterProvider
       navigate={(path) => navigate({ to: String(path) })}
       useHref={(path) => String(path)}
     >
       <div className="flex h-dvh w-full overflow-hidden bg-background text-foreground">
-        {desktop && <Sidebar collapsed={collapsed} />}
-        {!desktop && mobileOpen && (
-          <div
-            className="fixed inset-0 z-50 flex"
-            role="dialog"
-            aria-modal="true"
-            aria-label={t("Navigation")}
-          >
-            <Button
-              type="button"
-              variant="ghost"
-              aria-label={t("Close navigation")}
-              className="absolute inset-0 h-full w-full rounded-none bg-black/55 backdrop-blur-sm"
-              onPress={() => setMobileOpen(false)}
-            />
-            <div className="relative z-10 h-full animate-in slide-in-from-left duration-200">
-              <Sidebar collapsed={false} mobile onNavigate={() => setMobileOpen(false)} />
-              <Button
-                isIconOnly
-                variant="ghost"
-                className="absolute right-3 top-3 size-9 rounded-xl"
-                onPress={() => setMobileOpen(false)}
-                aria-label={t("Close navigation")}
-              >
-                <CloseIcon className="size-4" />
-              </Button>
-            </div>
-          </div>
-        )}
-
+        <Sidebar collapsed={collapsed} />
         <div className="flex min-w-0 flex-1 flex-col overflow-hidden">
           <TopBar
             collapsed={collapsed}
-            desktop={desktop}
+            desktop
             onToggleSidebar={() => setCollapsed((value) => !value)}
-            onOpenMobile={() => setMobileOpen(true)}
           />
           <main className="min-w-0 flex-1 select-none overflow-y-auto px-3 py-4 sm:px-5 sm:py-5 lg:px-7 lg:py-6">
             <Outlet />
@@ -518,6 +514,7 @@ export const Route = createRootRouteWithContext<RouterContext>()({
         });
       }
       if (!isUnauthorized(error)) throw error;
+      if (!isLocalOrigin()) clearDeviceToken();
       throw redirect({
         to: "/login",
         search: { redirect: location.href },

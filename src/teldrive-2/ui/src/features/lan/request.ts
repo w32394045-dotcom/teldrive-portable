@@ -62,6 +62,17 @@ export function clearDeviceToken() {
   }
 }
 
+/** Revoke this device and clear the HttpOnly credential cookie. */
+export async function leaveDevice() {
+  try {
+    await fetch("/api/lan/leave", { method: "POST" });
+  } catch {
+    // Clearing the local token still takes this browser back to the approval
+    // panel; the server revokes the record when it is reachable again.
+  }
+  clearDeviceToken();
+}
+
 /** A name the person at the drive will recognise in the list. */
 export function suggestedDeviceName(): string {
   const agent = navigator.userAgent;

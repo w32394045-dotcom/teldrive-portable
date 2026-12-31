@@ -214,6 +214,34 @@ func TestWebUIHandlerUsesEmbeddedSPA(t *testing.T) {
 	}
 }
 
+func TestWebUIHandlerServesPWAManifestWithRegisteredType(t *testing.T) {
+	t.Parallel()
+	root := t.TempDir()
+	if err := os.WriteFile(filepath.Join(root, "manifest.webmanifest"), []byte(`{"name":"Teldrive"}`), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(root, "sw.js"), []byte("self.addEventListener('fetch',()=>{})"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	handler := webUIHandler{files: os.DirFS(root)}
+	for name, wantType := range map[string]string{
+		"/manifest.webmanifest": "application/manifest+json",
+		"/sw.js":                "text/javascript",
+	} {
+		recorder := httptest.NewRecorder()
+		handler.ServeHTTP(recorder, httptest.NewRequest(http.MethodGet, name, nil))
+		if recorder.Code != http.StatusOK {
+			t.Fatalf("%s status = %d", name, recorder.Code)
+		}
+		if got := recorder.Header().Get("Content-Type"); !strings.Contains(got, wantType) {
+			t.Fatalf("%s Content-Type = %q, want %q", name, got, wantType)
+		}
+		if got := recorder.Header().Get("Cache-Control"); got != "no-cache" {
+			t.Fatalf("%s Cache-Control = %q, want no-cache", name, got)
+		}
+	}
+}
+
 func TestRouteApplicationKeepsAPIAndSPASeparate(t *testing.T) {
 	t.Parallel()
 	api := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {

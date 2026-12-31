@@ -78,7 +78,11 @@ func newExtraAPI(config extraAPIConfig) (*extraAPI, error) {
 		Downloader: config.downloader,
 		Config:     config.configStore,
 		APIKeys:    config.authService,
-		Browser:    config.authService,
+		Browser: &deviceAuthenticator{
+			inner:   config.authService,
+			devices: config.lan,
+			logger:  config.logger,
+		},
 		// Spooled PUT bodies live beside the database, not in the OS temp dir, so
 		// a large upload cannot fill the system drive.
 		TempDir:     filepath.Join(filepath.Dir(config.configStore.Path()), "tmp"),

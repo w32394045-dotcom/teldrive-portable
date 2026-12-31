@@ -16,6 +16,7 @@ import (
 	"github.com/tgdrive/teldrive/v2/internal/backup"
 	"github.com/tgdrive/teldrive/v2/internal/config"
 	"github.com/tgdrive/teldrive/v2/internal/jobs"
+	"github.com/tgdrive/teldrive/v2/internal/lanaccess"
 )
 
 const (
@@ -58,6 +59,7 @@ type backupConfig struct {
 	store       *backup.Store
 	scheduler   backupScheduler
 	authService *authn.Service
+	devices     *lanaccess.Store
 	logger      *slog.Logger
 	// secretsAvailable reports whether this instance has server-managed keys at
 	// all, so the page can disable a switch that would do nothing.
@@ -78,6 +80,7 @@ type backupHandler struct {
 	store     *backup.Store
 	scheduler backupScheduler
 	auth      *authn.Service
+	devices   *lanaccess.Store
 	logger    *slog.Logger
 	// secretsAvailable mirrors the configuration: it never carries a key, only
 	// the fact that one exists.
@@ -97,6 +100,7 @@ func newBackupHandler(config backupConfig) (*backupHandler, error) {
 		store:            config.store,
 		scheduler:        config.scheduler,
 		auth:             config.authService,
+		devices:          config.devices,
 		logger:           config.logger,
 		secretsAvailable: config.secretsAvailable,
 	}, nil
@@ -104,7 +108,7 @@ func newBackupHandler(config backupConfig) (*backupHandler, error) {
 
 func (h *backupHandler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	userID, ok := authorizeManager(w, r, h.auth,
-		"Only an instance owner or administrator can change backups.")
+		"Only an instance owner or administrator can change backups.", h.devices)
 	if !ok {
 		return
 	}

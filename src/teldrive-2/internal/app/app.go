@@ -258,6 +258,7 @@ func New(ctx context.Context, cfg config.Config, dependencies Dependencies) (*Ap
 	if err != nil {
 		return nil, fmt.Errorf("create generated HTTP server: %w", err)
 	}
+	apiServer := apiDeviceCredential(httpServer, lanStore)
 	webUI, err := newWebUIHandler()
 	if err != nil {
 		return nil, fmt.Errorf("configure web UI: %w", err)
@@ -277,6 +278,7 @@ func New(ctx context.Context, cfg config.Config, dependencies Dependencies) (*Ap
 		store:       backupStore,
 		scheduler:   jobRuntime,
 		authService: authService,
+		devices:     lanStore,
 		logger:      dependencies.Logger,
 		// The page needs to know whether there is anything to include before it
 		// offers a switch that would otherwise do nothing.
@@ -289,6 +291,7 @@ func New(ctx context.Context, cfg config.Config, dependencies Dependencies) (*Ap
 		store:       vault.NewStore(datadir.Dir(), dependencies.Logger),
 		cfg:         cfg,
 		authService: authService,
+		devices:     lanStore,
 		logger:      dependencies.Logger,
 	})
 	if err != nil {
@@ -318,6 +321,7 @@ func New(ctx context.Context, cfg config.Config, dependencies Dependencies) (*Ap
 		shell:       dependencies.Desktop,
 		downloader:  downloader,
 		authService: authService,
+		devices:     lanStore,
 		jobs:        jobRuntime,
 		catalog:     catalogService,
 		logger:      dependencies.Logger,
@@ -344,11 +348,15 @@ func New(ctx context.Context, cfg config.Config, dependencies Dependencies) (*Ap
 	if err != nil {
 		return nil, fmt.Errorf("configure webdav: %w", err)
 	}
-	routeApplication(mux, requestSecurity.middleware(browserCSRFMiddleware(sessionRenewalMiddleware(authService, httpServer))), webUI)
+	routeApplication(mux, requestSecurity.middleware(browserCSRFMiddleware(sessionRenewalMiddleware(authService, apiServer))), webUI)
 	// The DAV tree and the OS integration endpoints are dispatched ahead of the
 	// mux (chi answers unknown HTTP methods with 405), and that dispatch carries
 	// the request-id and access-log middleware the mux would otherwise apply.
 	rootHandler := extras.wrap(mux, requestSecurity, dependencies.Logger)
+	// The device cookie is also presented under the normal session-cookie name
+	// to the few hand-written handlers that still read it directly. The identity
+	// is resolved by the device-aware authenticator; no extra sign-in happens.
+	rootHandler = deviceSessionCookieBridge(rootHandler, lanStore)
 	// The guard sits outside everything: it decides whether a request from
 	// another machine may reach the API at all, before any of it runs.
 	rootHandler = &networkGuard{devices: lanStore, next: rootHandler, logger: logger}

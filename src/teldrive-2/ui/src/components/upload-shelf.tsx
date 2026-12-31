@@ -322,7 +322,7 @@ export function UploadShelf() {
   return (
     <Card
       data-testid="upload-shelf"
-      className="fixed inset-x-3 bottom-3 z-40 gap-0 border border-border bg-surface/95 shadow-2xl backdrop-blur-xl sm:inset-x-auto sm:bottom-4 sm:right-4 sm:w-[30rem]"
+      className="fixed inset-x-3 bottom-[calc(5.5rem+env(safe-area-inset-bottom))] z-40 gap-0 border border-border bg-surface/95 shadow-2xl backdrop-blur-xl sm:inset-x-auto sm:right-4 sm:w-[30rem] lg:bottom-4"
     >
       <Card.Header className="px-4 py-3">
         <div className="flex w-full items-center gap-3">

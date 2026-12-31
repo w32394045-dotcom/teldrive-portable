@@ -2,7 +2,7 @@ import { Button, Chip, Input, Label, Spinner, TextField, Typography } from "@her
 import { useEffect, useRef, useState } from "react";
 import { toast } from "sonner";
 import {
-  clearDeviceToken,
+  leaveDevice,
   POLL_INTERVAL_MS,
   pollAccess,
   readDeviceToken,
@@ -23,8 +23,8 @@ type Phase = "idle" | "waiting" | "approved" | "denied";
  * whole conversation is: ask, wait, then reload into the session the drive lends
  * it.
  */
-export function NetworkAccessPanel() {
-  const [name, setName] = useState(() => suggestedDeviceName());
+export function NetworkAccessPanel({ onUseApiKey }: { onUseApiKey?: () => void }) {
+  const [name, setName] = useState(() => t(suggestedDeviceName()));
   const [phase, setPhase] = useState<Phase>("idle");
   const [pendingId, setPendingId] = useState("");
   const timer = useRef<number | null>(null);
@@ -103,9 +103,7 @@ export function NetworkAccessPanel() {
         <Chip color={phase === "waiting" ? "warning" : "default"} variant="tertiary">
           {phase === "waiting"
             ? t("Waiting for approval")
-            : phase === "denied"
-              ? t("Not approved")
-              : t("Not approved")}
+            : t("Not approved")}
         </Chip>
       </div>
       <Typography.Paragraph className="text-sm text-muted">
@@ -147,11 +145,9 @@ export function NetworkAccessPanel() {
             : t("Ask again")}
       </Button>
 
-      {pendingId ? (
-        <Typography.Paragraph className="text-center text-xs text-muted">
-          {t("Request {{id}} - the person at the drive sees it as a card to approve.", {
-            id: pendingId.slice(0, 8),
-          })}
+      {pendingId && phase === "waiting" ? (
+        <Typography.Paragraph className="text-center text-xs leading-relaxed text-muted">
+          {t("The request was sent. Keep this page open while the person at the drive approves it.")}
         </Typography.Paragraph>
       ) : null}
 
@@ -159,12 +155,17 @@ export function NetworkAccessPanel() {
         <Button
           variant="tertiary"
           className="w-full"
-          onPress={() => {
-            clearDeviceToken();
+          onPress={async () => {
+            await leaveDevice();
             window.location.reload();
           }}
         >
-          {t("Forget the approval on this device")}
+          {t("Remove this device's access")}
+        </Button>
+      ) : null}
+      {onUseApiKey ? (
+        <Button variant="ghost" size="sm" className="w-full" onPress={onUseApiKey}>
+          {t("Use an API key instead")}
         </Button>
       ) : null}
     </div>

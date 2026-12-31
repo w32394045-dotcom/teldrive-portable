@@ -72,6 +72,14 @@ function AppToaster() {
 }
 
 async function startApp() {
+  // Service workers are only available on a secure context (HTTPS or
+  // localhost). The manifest and standalone launch still work over LAN HTTP;
+  // register the offline shell only where the browser permits it.
+  if (import.meta.env.PROD && "serviceWorker" in navigator && window.isSecureContext) {
+    window.addEventListener("load", () => {
+      void navigator.serviceWorker.register("/sw.js").catch(() => undefined);
+    });
+  }
   const rootElement = document.getElementById("root")!;
 
   if (!rootElement.innerHTML) {

@@ -11,6 +11,7 @@ import { MAX_PART_SIZE_MIB, normalizePartSizeMiB, useUploadStore } from "@/featu
 import { t } from "@/i18n";
 import { getQueryClient } from "@/lib/queryClient";
 import { userMessage } from "@/api/errors";
+import { isLocalMachineBrowser } from "@/features/uploads/backend";
 
 export const Route = createFileRoute("/_settings/settings/uploads")({ component: UploadSettings });
 
@@ -33,6 +34,7 @@ function UploadSettings() {
     },
   });
   const uploadMode = desktopSettings.data?.uploadMode ?? "backend";
+  const localMachine = isLocalMachineBrowser();
 
   return (
     <div className="space-y-6">
@@ -44,7 +46,7 @@ function UploadSettings() {
         title={t("Upload behavior")}
         description={t("These preferences apply to new uploads.")}
       >
-        {canManageDesktop ? <SettingsRow label={t("Upload method")}>
+        {canManageDesktop && localMachine ? <SettingsRow label={t("Upload method")}>
           <Select
             aria-label={t("Upload method")}
             selectedKey={uploadMode}

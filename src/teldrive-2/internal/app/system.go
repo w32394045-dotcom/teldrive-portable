@@ -162,14 +162,22 @@ func (h *systemHandler) serveStatus(w http.ResponseWriter, r *http.Request) {
 // matching the WebDAV toggle itself.
 func (h *systemHandler) authorize(w http.ResponseWriter, r *http.Request) (int64, bool) {
 	return authorizeManager(w, r, h.auth,
-		"Only an instance owner or administrator can change system integration.")
+		"Only an instance owner or administrator can change system integration.", h.lan)
 }
 
 // authorizeManager is the shared gate for the browser-facing settings endpoints
 // that live outside the generated contract. It reads the session cookie, resolves
 // the identity and requires an owner or administrator role, answering the request
 // itself on failure so callers only have to check the boolean.
-func authorizeManager(w http.ResponseWriter, r *http.Request, auth *authn.Service, forbidden string) (int64, bool) {
+func authorizeManager(w http.ResponseWriter, r *http.Request, auth *authn.Service, forbidden string, stores ...*lanaccess.Store) (int64, bool) {
+	// An approved LAN device is a first-class client of this backend. Its
+	// credential may arrive as a header or as the HttpOnly cookie set on claim;
+	// either one resolves to the approving owner without a second sign-in.
+	for _, store := range stores {
+		if identity, ok := deviceFromRequest(r, store); ok {
+			return identity.UserID, true
+		}
+	}
 	cookie, err := r.Cookie(accessCookieName)
 	if err != nil || strings.TrimSpace(cookie.Value) == "" {
 		writeJSONMessage(w, http.StatusUnauthorized, "unauthenticated", "Sign in to change this setting.")

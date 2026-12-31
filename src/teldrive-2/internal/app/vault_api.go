@@ -11,6 +11,7 @@ import (
 
 	"github.com/tgdrive/teldrive/v2/internal/authn"
 	"github.com/tgdrive/teldrive/v2/internal/config"
+	"github.com/tgdrive/teldrive/v2/internal/lanaccess"
 	"github.com/tgdrive/teldrive/v2/internal/vault"
 )
 
@@ -30,6 +31,7 @@ type vaultConfig struct {
 	store       *vault.Store
 	cfg         config.Config
 	authService *authn.Service
+	devices     *lanaccess.Store
 	logger      *slog.Logger
 }
 
@@ -40,10 +42,11 @@ type vaultConfig struct {
 // later read reports the length and nothing else: a page that can display the
 // key is a page that can leak it.
 type vaultHandler struct {
-	store  *vault.Store
-	cfg    config.Config
-	auth   *authn.Service
-	logger *slog.Logger
+	store   *vault.Store
+	cfg     config.Config
+	auth    *authn.Service
+	devices *lanaccess.Store
+	logger  *slog.Logger
 }
 
 func newVaultHandler(cfg vaultConfig) (*vaultHandler, error) {
@@ -53,12 +56,12 @@ func newVaultHandler(cfg vaultConfig) (*vaultHandler, error) {
 	if cfg.logger == nil {
 		cfg.logger = slog.Default()
 	}
-	return &vaultHandler{store: cfg.store, cfg: cfg.cfg, auth: cfg.authService, logger: cfg.logger}, nil
+	return &vaultHandler{store: cfg.store, cfg: cfg.cfg, auth: cfg.authService, devices: cfg.devices, logger: cfg.logger}, nil
 }
 
 func (h *vaultHandler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	if _, ok := authorizeManager(w, r, h.auth,
-		"Only an instance owner or administrator can change the settings vault."); !ok {
+		"Only an instance owner or administrator can change the settings vault.", h.devices); !ok {
 		return
 	}
 	switch r.URL.Path {

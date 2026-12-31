@@ -97,7 +97,8 @@ export function FileManagerPage({
       });
     },
   });
-  const canLocalImport = Boolean(currentUser?.capabilities.includes("system.localImport"));
+  const canLocalImport =
+    Boolean(currentUser?.capabilities.includes("system.localImport")) && isLocalMachineBrowser();
 
   const primaryLocation: PaneLocation = {
     path: search.path,
@@ -662,6 +663,7 @@ export function FileManagerPage({
             isIconOnly
             size="sm"
             variant="secondary"
+            className="hidden lg:inline-flex"
             aria-label={t("Open split view")}
             onPress={openSplitView}
           >
@@ -672,6 +674,7 @@ export function FileManagerPage({
             isIconOnly
             size="sm"
             variant="ghost"
+            className="hidden lg:inline-flex"
             aria-label={t("Close split view")}
             onPress={closeSplitView}
           >
@@ -759,8 +762,8 @@ export function FileManagerPage({
       !(clipboardMode === "cut" && clipboardSourceParentId === paneLocation(pane).parentId);
     if (showClipboard) {
       return (
-        <div className="pointer-events-none absolute inset-x-0 bottom-4 z-30 flex justify-center px-4">
-          <div className="pointer-events-auto flex max-w-full items-center gap-1.5 rounded-full border border-border bg-surface/95 p-1.5 shadow-xl backdrop-blur">
+        <div className="pointer-events-none absolute inset-x-0 bottom-[calc(5.25rem+env(safe-area-inset-bottom))] z-30 flex justify-center px-3 lg:bottom-4">
+            <div className="pointer-events-auto flex max-w-full flex-wrap items-center justify-center gap-1 rounded-2xl border border-border bg-surface/95 p-1.5 shadow-xl backdrop-blur lg:flex-nowrap lg:gap-1.5 lg:rounded-full">
             <span className="shrink-0 rounded-full bg-default/40 px-3 py-2 text-sm font-medium text-foreground">
               {clipboardItems.length} {clipboardMode === "cut" ? "cut" : "copied"}
             </span>
@@ -807,7 +810,7 @@ export function FileManagerPage({
         }}
         onDownload={() => startFileDownload(selectedFiles[0])}
         onSaveToComputer={
-          desktopAvailable && selectedFiles[0]
+          desktopAvailable && isLocalMachineBrowser() && selectedFiles[0]
             ? () => saveToComputer.mutate(selectedFiles[0].id)
             : undefined
         }
