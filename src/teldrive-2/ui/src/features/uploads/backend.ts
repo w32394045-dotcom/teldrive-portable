@@ -87,6 +87,12 @@ type BackendUploadState = {
 };
 
 const trackedJobIds = new Set<string>();
+// A batch stays visible as a whole while any of its files is still active.
+// Counting only completions this particular page happened to poll made the
+// wall-clock slow path lose already-finished siblings after a reload or a
+// throttled background tab: the folder stayed at e.g. 64/91 while 67 files
+// were already published. Once a batch is visible every job in it is counted.
+const visibleBatchIds = new Set<string>();
 const hiddenJobIds = new Set<string>();
 const seenCompletedJobIds = new Set<string>();
 let completedBaselineReady = false;
@@ -274,18 +280,31 @@ function syncBackendJobs(jobs: RawJob[]) {
 
   const activeStates = new Set(["available", "pending", "scheduled", "retryable", "running"]);
   const sourceBatches = new Set<string>();
-  const tasks: UploadTask[] = [];
   for (const job of jobs) {
     if (job.type !== "teldrive_upload_source") continue;
     const batchId = stringValue(job.args.batch_id);
     if (batchId) sourceBatches.add(batchId);
     const active = activeStates.has(job.status);
+    if (active && batchId) visibleBatchIds.add(batchId);
+    if (job.status === "completed" && newlyCompleted.has(job.id) && batchId) {
+      visibleBatchIds.add(batchId);
+    }
+  }
+  for (const batch of state.pending) {
+    if (sourceBatches.has(batch.batchId)) visibleBatchIds.add(batch.batchId);
+  }
+
+  const tasks: UploadTask[] = [];
+  for (const job of jobs) {
+    if (job.type !== "teldrive_upload_source") continue;
+    const batchId = stringValue(job.args.batch_id);
+    const active = activeStates.has(job.status);
     if (active) trackedJobIds.add(job.id);
-    if (job.status === "completed" && newlyCompleted.has(job.id)) trackedJobIds.add(job.id);
     const showTerminal =
       (job.status === "completed" || job.status === "cancelled" || job.status === "discarded") &&
       trackedJobIds.has(job.id);
-    if ((!active && !showTerminal) || hiddenJobIds.has(job.id)) continue;
+    const batchVisible = batchId !== "" && visibleBatchIds.has(batchId);
+    if ((!active && !batchVisible && !showTerminal) || hiddenJobIds.has(job.id)) continue;
     const batchName = batchNames.get(batchId) || t("Uploads");
     tasks.push(taskFromSourceJob(job, batchName));
   }
