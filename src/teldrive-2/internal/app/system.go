@@ -510,26 +510,7 @@ func localIPv4(addrs []net.IP) string {
 
 // interfaceIPv4s lists the machine's addresses in interface order.
 func interfaceIPv4s() []net.IP {
-	interfaces, err := net.Interfaces()
-	if err != nil {
-		return nil
-	}
-	var addrs []net.IP
-	for _, iface := range interfaces {
-		if iface.Flags&net.FlagUp == 0 || iface.Flags&net.FlagLoopback != 0 {
-			continue
-		}
-		assigned, err := iface.Addrs()
-		if err != nil {
-			continue
-		}
-		for _, addr := range assigned {
-			if network, ok := addr.(*net.IPNet); ok {
-				addrs = append(addrs, network.IP)
-			}
-		}
-	}
-	return addrs
+	return platformInterfaceIPv4s()
 }
 
 // waitForPrerequisites polls until the redirector settings land, which happens
