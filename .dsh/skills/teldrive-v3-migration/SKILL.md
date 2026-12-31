@@ -9,7 +9,9 @@ whenToUse: 任何涉及 Teldrive Portable v3 / 去 PostgreSQL / SQLite 迁移 / 
 > 用户已明确同意做这次大改，全部功能必须保留。用户对现有 GUI 和 PostgreSQL 极度不满（"越用越恶心"）。
 > 本 skill 是压缩会话后的唯一权威上下文；开工前通读，改完代码同步更新本文件。
 
-## 快速接手（2026-12-31 21:20 最新状态，先读这段）
+## 快速接手（2026-12-31 21:40 最新状态，先读这段）
+
+- **已发布 v3.2.2**：tag `v3.2.2` = main `c997ebe`。Release：https://github.com/w32394045-dotcom/teldrive-portable/releases/tag/v3.2.2 ，资产 `Teldrive-Setup-3.2.2.exe`（约 20.5MB）、`teldrive-2-win64.zip`（约 26.7MB）、`SHA256SUMS`；ci run #14、release run #16 success。**修复未批准局域网设备只显示 “Something went wrong!”**：根路由识别 `/v1/me` 403 `device_not_approved` → 清除失效 device token 并跳转 `/login`（显示“申请访问”面板），auth query 不再对此错误重试；另修复 `NetworkAccessPanel` 把 `Typography.Paragraph` 放进 HeroUI `TextField` 触发 React Aria slot 报错的渲染崩溃（说明文字移到 TextField 外）。用 Playwright 从 `http://192.168.101.80:4173/files` 模拟手机 403，已验证跳到 login 并显示“申请访问”、无错误边界。详见 §12.8。其余功能同 v3.2.1。
 
 - **已发布 v3.2.1**：tag `v3.2.1` = main `c6a9601`。Release：https://github.com/w32394045-dotcom/teldrive-portable/releases/tag/v3.2.1 ，资产 `Teldrive-Setup-3.2.1.exe`（约 20.5MB）、`teldrive-2-win64.zip`（约 26.7MB）、`SHA256SUMS`；ci run #12、release run #15 success。**修复局域网地址选到虚拟网卡**：Windows 上用 `GetAdaptersAddresses` 元数据只选真实 Up 的 Ethernet/Wi-Fi 网卡，排除代理 TUN/VPN/VirtualBox/VMware/Hyper-V/WSL/Docker 等描述，优先有默认网关；**不写死任何局域网网段**（只排除 loopback/link-local/multicast/unspecified）。本机实测 `/api/system/status.networkUrl` 从 `http://198.18.0.1:18787/`（FlClash）变为 `http://192.168.101.80:18787/`（WLAN）。详见 §12.7。其余功能同 v3.2.0。
 
@@ -386,3 +388,12 @@ whenToUse: 任何涉及 Teldrive Portable v3 / 去 PostgreSQL / SQLite 迁移 / 
   - 单测 `network_filter_test.go`：虚拟描述（FlClash Tunnel/Wintun/VirtualBox/VMware/Hyper-V/Tailscale/Clash Meta）拒绝、真实描述接受；`198.18.0.1` 本身不因网段被排除，私有任意网段可用。
   - 本机构建 console exe 临时数据目录/18816 实测 `/api/system/status`：`networkUrl=http://192.168.101.80:18816/`，证明选中 WLAN；真实用户端口 18787 待更新后同样生效。
 - 发布：commit `c6a9601` push main + tag `v3.2.1`；ci run #12（52971278280）、release run #15（52971284574）success；资产已核对。用户尚未确认安装 v3.2.1 后手机实际打开。
+
+### 12.8 v3.2.2（2026-12-31 21:40）：未批准手机落到错误边界 & 申请访问面板崩溃
+
+- 用户安装 v3.2.1 后手机打开 `192.168.101.80:18787`，截图显示浏览器页 “Something went wrong!” + 红字 `This drive is reachable on the network, but this device has not been approved...`。说明 v3.2.1 地址修复生效、手机已到服务；问题在前端未批准流程。
+- 根因 1：`routes/__root.tsx` beforeLoad 只在 401 时跳 `/login`；`/api/v1/me` 对未批准设备返回 403 `device_not_approved`，被 `if (!isUnauthorized(error)) throw error` 抛进 TanStack Router 默认错误边界。`auth/queries.ts` 的 `retry` 还把 403 当可重试（多等几秒）。
+  - 修复：`api/errors.ts` 新增 `isDeviceNotApproved`；`auth/queries.ts` retry 排除该错误；根路由 catch 该错误时 `clearDeviceToken()`（清除失效/撤销凭据）并 `throw redirect({to:"/login", search:{redirect:location.href}, replace:true})`。登录页在非本机 origin 且无 token 时渲染 `NetworkAccessPanel`。
+- 根因 2：`features/lan/NetworkAccessPanel.tsx` 的 `<TextField>` 内放了 `<Typography.Paragraph>`，HeroUI/React Aria slot 校验抛 `A slot prop is required. Valid slot names are "description"和"errorMessage".`，登录页也崩成错误边界。修复：说明段落移到 `</TextField>` 外。
+- 验证：Playwright 用 LAN 地址 `http://192.168.101.80:4173/files`（Vite `--host 0.0.0.0`），route 拦截 `**/api/v1/me` 返回 403 `device_not_approved`；修复前 URL 跳 login 但 `has_error=1`（slot 报错）；修复后 `URL=.../login?redirect=...`、`has_error=0`、页面正文含“尚未批准 / 这台设备叫什么？/ 申请访问”。应用户要求不写死网段：v3.2.1 的 `usableLANIPv4` 已去掉 198.18/100.64 网段排除，仅排除回环/链路本地/组播/未指定。
+- 发布：commit `c997ebe` push main + tag `v3.2.2`；ci #14（52974089602）、release #16（52974096426）success；资产已核对（20539KB Setup / 26676KB zip）。用户尚未确认安装 v3.2.2 后手机实际申请/批准流程。
