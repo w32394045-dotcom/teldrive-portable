@@ -9,9 +9,11 @@ whenToUse: 任何涉及 Teldrive Portable v3 / 去 PostgreSQL / SQLite 迁移 / 
 > 用户已明确同意做这次大改，全部功能必须保留。用户对现有 GUI 和 PostgreSQL 极度不满（"越用越恶心"）。
 > 本 skill 是压缩会话后的唯一权威上下文；开工前通读，改完代码同步更新本文件。
 
-## 快速接手（2026-12-31 最新状态，先读这段）
+## 快速接手（2026-12-31 19:00 最新状态，先读这段）
 
-- **已发布 v3.0.1**：tag `v3.0.1` = commit `7404dc4`（main 最新，已推送）。Release：https://github.com/w32394045-dotcom/teldrive-portable/releases/tag/v3.0.1 ，资产 `Teldrive-Setup-3.0.1.exe`（20.0MB）、`teldrive-2-win64.zip`（26.0MB）、`SHA256SUMS`。CI：release run #11 success、ci run #5 success（运行记录 id：52766898081 / 52766891560）。v3.0.0（tag 已移到 bb94271）同样发布成功。
+- **已发布 v3.1.0**：tag `v3.1.0` = main `44aa0c5`。Release：https://github.com/w32394045-dotcom/teldrive-portable/releases/tag/v3.1.0 ，资产 `Teldrive-Setup-3.1.0.exe`（20.56 MB）、`teldrive-2-win64.zip`（26.64 MB）、`SHA256SUMS`。CI：release run #12 success、ci run #7 success。**新增：默认后端直读上传**（本机回环原生文件/文件夹选择框 → 服务端持久任务直接读源路径，零复制；设置→上传→上传方式可切浏览器上传）；拖拽递归文件夹与 Ctrl+V 文件/截图仍走浏览器上传；两种方式完成后自动刷新列表与容量；上传面板合并显示后端任务（可取消/重试/移除）。
+
+- **上一版 v3.0.1**：tag `v3.0.1` = commit `7404dc4`。Release：https://github.com/w32394045-dotcom/teldrive-portable/releases/tag/v3.0.1 ，CI：release run #11 success、ci run #5 success。v3.0.0（tag 已移到 bb94271）同样发布成功。
 - **v3.0.1 内容** = v3.0.0 全部重写 + 登录限流 UX 修复：Telegram 406 `PHONE_PASSWORD_FLOOD` / 420 `FLOOD_WAIT_<n>` → HTTP 429 `login_rate_limited`（带 `Retry-After` 如有），前端五语言提示等待且不要反复点击；验证码错误/过期→422 `telegram_code_invalid`；2FA 密码错→401 `telegram_password_invalid`。
 - **用户最近一次操作**：在 v3.0.1 上尝试手机号登录时出现 406 `PHONE_PASSWORD_FLOOD`（截图见会话历史）；已说明这是 Telegram 对账号的临时风控，需等待（一般至少 15–30 分钟，严重时数小时），期间不要再点“发送验证码”，可尝试 QR 码登录。**尚不知道用户重试后是否登录成功**。不是数据丢失或服务故障。
 - **机器/环境**：旧 v2.6 包仍在 `C:\Users\ptfm\Downloads\teldrive-2-win64 (4)\teldrive-2-win64\`（12-30 时 `teldrive.exe` PID 5376 在跑；勿动用户目录、勿杀其 postgres）；v3 数据目录 `%LOCALAPPDATA%\Teldrive\`；`repro/` 已清理。仓库仍有大量无关未跟踪文件（ci-lab、nyaasi-onimai*、plugins、tools 下大量旧日志/截图/脚本/actionlint、asar-read.mjs 等）——只 `git add` 任务文件。本地无 Inno Setup（ISCC 未装），Setup 编译由 CI 完成。
@@ -336,3 +338,20 @@ whenToUse: 任何涉及 Teldrive Portable v3 / 去 PostgreSQL / SQLite 迁移 / 
 - **需记住的用户体验/产品要求**：用户明确把交互体验放第一位——删除 GUI 后所有状态、提醒、设置必须在网页里优雅完成；不再只列“修什么 bug”，要落地 onboarding、通知中心、设置分组、网页退出/数据管理、上传续传等 §11 清单。用户希望直接动手、用 CI 验证（“你直接在CI跑就可以了”），中文沟通，不要空泛复述。
 - **用户对签名/分发的决策**：保留绿色 zip，同时必须有 Setup 安装包；不签名但必须如实说明 SmartScreen；发布页推荐 Setup，附 SHA256SUMS；不声称已签名。Setup 由 Inno Setup 在 CI 的 windows-latest 上自动定位 ISCC（choco install innosetup）编译，本机未装。
 - **操作约束**：不要动用户正在用的旧 v2.6 便携包/其 PostgreSQL（Downloads 里的 (4)，以及 (2)(3) 旧包；只可复制/读取）；实验用工作区或临时数据目录并清理；不要提交无关未跟踪文件；不要泄露 `C:\Users\ptfm\.dsh\github.json` 的 token（仅用 PowerShell 读出做 git extraheader / GitHub 工具）。
+
+### 12.5 v3.1.0（2026-12-31 19:00）：默认后端直读上传 + 拖拽/粘贴 + 自动刷新
+
+- **用户决策**：点击上传默认由后端直接读取本机源路径，**不复制临时副本**；设置里保留“浏览器上传”切换；拖拽/粘贴由浏览器上传兜底；**不要在文件页加解释上传方式的提示/徽标/文案**（用户原话：别人本来就不知道你用的什么，没必要增加视觉元素）。设置页可保留必要标签。
+- **后端**：
+  - `internal/desktop/files_windows.go` 新增 `ChooseFiles`（`GetOpenFileNameW` 多选，1MiB UTF-16 缓冲；hwndOwner=GetForegroundWindow 避免被浏览器挡住；解析单/多选路径）；`folder_windows.go` 给 `SHBrowseForFolderW` 也加前台 owner；上传文件夹时传空 initial，避免 root PIDL 把选择范围锁在初始目录。
+  - `internal/app/upload_api.go`：`POST /api/desktop/upload/pick`（owner/admin + 本机回环 `RemoteAddr` 与 `Host` 双重校验；body `{kind:"files"|"folder",destination,parentId?,encryption,conflictPolicy,partSize,partConcurrency}`，**不接受任何客户端路径**）；后端弹原生框后把路径作为 `jobs.UploadBatchArgs`（source type `picked_local`，DestinationPath=basename）入队；返回 `{jobId,batchId,sources:[{name,kind,size}]}`；取消返回 409 `cancelled`，UI 静默。
+  - `internal/desktop/settings.go`：`gui.json` 新增 `uploadMode`（缺省/未知→backend，browser 显式保存）；`/api/desktop/downloads` GET 返回、PUT 可改；只 manager 可用，UI 对普通用户隐藏上传方式行，非 manager 自动浏览器上传。
+  - `internal/jobs/upload_source.go`：`UploadBatchArgs/UploadSourceArgs` 增 `ConflictPolicy`（空→replace 兼容旧后台导入；picked 传入 UI 设置）；`picked_local` 绕过 `LocalImportRoots`（只由原生框产生，非 admin 不能调 `/v1/jobs`）；`FindResumableUploadSessions` 现按 `conflict_policy` 匹配（原来只 replace，导致默认 rename 的失败任务无法续传）；sqlc 重新生成并 gofmt。
+- **前端**：
+  - `features/uploads/backend.ts`：`pickBackendUpload`；`useBackendUploadSync` 1.2s 轮询 `/v1/jobs?limit=200&queue=uploads`（仅登录时、retry:false），映射 `teldrive_upload_source` 进度/状态到上传面板，占位 `teldrive_upload_batch` 到子任务出现；首次轮询建立 completed 基线，之后新 completed 触发 `invalidateFilesAfterUpload()`；cancel/retry/remove/clear 封装。
+  - `components/upload-shelf.tsx`：合并本地浏览器任务与后端任务；后端任务只显示取消或重试/移除（不显示暂停）。
+  - `features/files/file-manager.tsx`：`useBackendUpload = desktop && manager && location.hostname loopback && uploadMode==="backend"`；点击上传走 picker，否则 click 隐藏 FileTrigger；drop 用 `filesFromDropItems`（React Aria DirectoryDropItem 递归 `getEntries`）；document paste：OS 文件/截图 → `filesFromClipboard`（webkitGetAsEntry 递归优先，回退 DataTransfer.files）走浏览器上传，否则内部剪贴板走 `pasteClipboard`；移除了 keydown 的内部 Ctrl+V 拦截，交给原生 paste 事件按优先级判断；搜索/弹窗/可编辑控件不拦截。
+  - `features/uploads/invalidation.ts`：失效 `["get","/v1/files"]`、`/v1/files/{fileId}`、drive/categories 统计；浏览器上传完成（含复用已完成 session）与后端轮询发现新 completed 都调用。
+  - 上传设置页新增“上传方式 / 后端上传 / 浏览器上传”（服务端 `gui.json`），新 key 已补 zh-CN/zh-TW/ja/ko。
+- **验证**：新增 `internal/desktop/settings_test.go`、`files_windows_test.go`、`internal/app/upload_api_test.go`、`internal/jobs/upload_pipeline_test.go`（真实 SQLite + catalog + uploads + pipeline + 内存 Storage：picked_local 直接读盘、保留中文根目录与 nested、写入 catalog、字节一致，rename 生成 `报告 (1).txt`，fail 报错）；`go vet`、`go test -count=1 -short ./...`（35 包 ok）、UI tsc + vite build；Playwright（EdgeCore msedge）`file-manager.spec.ts` 上传设置/队列两项通过、首个上传树测试只缺平台截图基线（功能步骤通过）；`core.spec.ts` drop zone 上传通过；本地 exe 冒烟：临时数据目录 live 200、`/api/system/status` desktop=true、未登录 `/api/desktop/upload/pick` 返回 401。**未用真实鼠标操作原生文件对话框、未在真实 Telegram 账号上端到端上传**。
+- **发布**：commit `44aa0c5` push main + tag `v3.1.0`；release run #12（52951866243）success，ci run #7（52951861161）success；资产 `Teldrive-Setup-3.1.0.exe`、`teldrive-2-win64.zip`、`SHA256SUMS` 已上传。
