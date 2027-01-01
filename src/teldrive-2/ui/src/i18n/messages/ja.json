@@ -1090,5 +1090,11 @@
  "Scan to install the Teldrive app": "Teldrive アプリをインストールするためにスキャン",
  "Scan to install Teldrive": "Teldrive をインストールするためにスキャン",
  "Opens the trusted HTTPS address for the installable app. Approve the device once on the computer, then install it from the browser menu or the account page.": "インストール可能なアプリ用の信頼された HTTPS アドレスを開きます。コンピューターでこのデバイスを一度承認し、ブラウザーのメニューまたはアカウントページからインストールします。",
- "HTTPS is not running yet. Restart Teldrive after enabling LAN access to install the PWA.": "HTTPS はまだ実行されていません。LAN アクセスを有効にした後に Teldrive を再起動して PWA をインストールしてください。"
+ "HTTPS is not running yet. Restart Teldrive after enabling LAN access to install the PWA.": "HTTPS はまだ実行されていません。LAN アクセスを有効にした後に Teldrive を再起動して PWA をインストールしてください。",
+ "Random part size": "ランダムなパートサイズ",
+ "Pick a random part size from your range for each file instead of using the fixed preferred size.": "固定の優先サイズを使わず、各ファイルのパートサイズを指定範囲からランダムに選びます。",
+ "Part size range": "パートサイズの範囲",
+ "Each file gets a random size within this inclusive range, aligned to 16 MiB. Defaults to 512–1024 MiB.": "各ファイルはこの範囲内（両端を含む）で 16 MiB 単位のパートサイズをランダムに選びます。既定値は 512–1024 MiB。",
+ "Minimum part size in MiB": "最小パートサイズ（MiB）",
+ "Maximum part size in MiB": "最大パートサイズ（MiB）"
 }

@@ -1090,5 +1090,11 @@
  "Scan to install the Teldrive app": "Teldrive 앱을 설치하려면 스캔",
  "Scan to install Teldrive": "Teldrive 설치하려면 스캔",
  "Opens the trusted HTTPS address for the installable app. Approve the device once on the computer, then install it from the browser menu or the account page.": "설치 가능한 앱용 신뢰된 HTTPS 주소를 엽니다. 컴퓨터에서 이 기기를 한 번 승인한 다음 브라우저 메뉴 또는 계정 페이지에서 설치하세요.",
- "HTTPS is not running yet. Restart Teldrive after enabling LAN access to install the PWA.": "HTTPS가 아직 실행되지 않았습니다. LAN 액세스를 켠 뒤 Teldrive를 다시 시작하여 PWA를 설치하세요."
+ "HTTPS is not running yet. Restart Teldrive after enabling LAN access to install the PWA.": "HTTPS가 아직 실행되지 않았습니다. LAN 액세스를 켠 뒤 Teldrive를 다시 시작하여 PWA를 설치하세요.",
+ "Random part size": "랜덤 파트 크기",
+ "Pick a random part size from your range for each file instead of using the fixed preferred size.": "고정된 선호 크기를 사용하지 않고 파일마다 지정한 범위에서 파트 크기를 무작위로 선택합니다.",
+ "Part size range": "파트 크기 범위",
+ "Each file gets a random size within this inclusive range, aligned to 16 MiB. Defaults to 512–1024 MiB.": "각 파일은 이 범위(양 끝 포함)에서 16 MiB 단위로 정렬된 파트 크기를 무작위로 선택합니다. 기본값은 512–1024 MiB입니다.",
+ "Minimum part size in MiB": "최소 파트 크기(MiB)",
+ "Maximum part size in MiB": "최대 파트 크기(MiB)"
 }

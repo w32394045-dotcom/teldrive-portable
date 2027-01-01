@@ -72,3 +72,26 @@ func TestDesktopSettingsExposeBackendDefault(t *testing.T) {
 		t.Fatalf("uploadMode = %q, want backend", response.UploadMode)
 	}
 }
+
+func TestNormalizePickedRandomChunkRange(t *testing.T) {
+	minSize, maxSize, err := normalizePickedRandomChunkRange(0, 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if minSize != 512<<20 || maxSize != 1024<<20 {
+		t.Fatalf("default range = %d..%d, want 512..1024 MiB", minSize, maxSize)
+	}
+	minSize, maxSize, err = normalizePickedRandomChunkRange(256<<20, 768<<20)
+	if err != nil || minSize != 256<<20 || maxSize != 768<<20 {
+		t.Fatalf("explicit range = %d..%d, %v", minSize, maxSize, err)
+	}
+	for _, bad := range [][2]int64{
+		{63 << 20, 512 << 20},
+		{512 << 20, 2001 << 20},
+		{1024 << 20, 512 << 20},
+	} {
+		if _, _, err := normalizePickedRandomChunkRange(bad[0], bad[1]); err == nil {
+			t.Fatalf("normalizePickedRandomChunkRange(%d, %d) succeeded", bad[0], bad[1])
+		}
+	}
+}

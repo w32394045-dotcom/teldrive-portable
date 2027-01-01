@@ -22,6 +22,8 @@ const (
 	minPickedChunkSize     = int64(64 << 20)
 	maxPickedChunkSize     = int64(2000 << 20)
 	defaultPickedChunkSize = int64(512 << 20)
+	defaultRandomMinChunk  = int64(512 << 20)
+	defaultRandomMaxChunk  = int64(1024 << 20)
 )
 
 type pickedUploadSource struct {
@@ -70,6 +72,9 @@ func (h *desktopHandler) serveUploadPick(w http.ResponseWriter, r *http.Request)
 		ConflictPolicy  string `json:"conflictPolicy"`
 		PartSize        int64  `json:"partSize"`
 		PartConcurrency int    `json:"partConcurrency"`
+		RandomPartSize  bool   `json:"randomPartSize"`
+		MinPartSize     int64  `json:"minPartSize"`
+		MaxPartSize     int64  `json:"maxPartSize"`
 	}
 	if err := json.NewDecoder(io.LimitReader(r.Body, 64<<10)).Decode(&body); err != nil {
 		writeJSONMessage(w, http.StatusBadRequest, "invalid_request", "The upload request could not be read.")
@@ -113,6 +118,15 @@ func (h *desktopHandler) serveUploadPick(w http.ResponseWriter, r *http.Request)
 	if chunkSize < minPickedChunkSize || chunkSize > maxPickedChunkSize {
 		writeJSONMessage(w, http.StatusUnprocessableEntity, "invalid_upload_selection", "Part size must be between 64 MiB and 2000 MiB.")
 		return
+	}
+	randomMin, randomMax := int64(0), int64(0)
+	if body.RandomPartSize {
+		var rangeErr error
+		randomMin, randomMax, rangeErr = normalizePickedRandomChunkRange(body.MinPartSize, body.MaxPartSize)
+		if rangeErr != nil {
+			writeJSONMessage(w, http.StatusUnprocessableEntity, "invalid_upload_selection", rangeErr.Error())
+			return
+		}
 	}
 	concurrency := body.PartConcurrency
 	if concurrency == 0 {
@@ -183,7 +197,8 @@ func (h *desktopHandler) serveUploadPick(w http.ResponseWriter, r *http.Request)
 	job, err := h.jobs.InsertUploadBatch(r.Context(), jobs.UploadBatchArgs{
 		BatchID: batchID, UserID: userID, Destination: jobDestination, Sources: sources,
 		PartConcurrency: concurrency, ChunkSize: chunkSize, Encryption: body.Encryption,
-		ConflictPolicy: conflictPolicy,
+		ConflictPolicy: conflictPolicy, RandomPartSize: body.RandomPartSize,
+		MinPartSize: randomMin, MaxPartSize: randomMax,
 	})
 	if err != nil {
 		h.logger.Error("desktop.upload_enqueue_failed", "error", err)
@@ -193,6 +208,23 @@ func (h *desktopHandler) serveUploadPick(w http.ResponseWriter, r *http.Request)
 	writeJSON(w, http.StatusCreated, pickedUploadResponse{
 		JobID: strconv.FormatInt(job.ID, 10), BatchID: batchID, Sources: summaries,
 	})
+}
+
+func normalizePickedRandomChunkRange(minSize, maxSize int64) (int64, int64, error) {
+	if minSize == 0 {
+		minSize = defaultRandomMinChunk
+	}
+	if maxSize == 0 {
+		maxSize = defaultRandomMaxChunk
+	}
+	if minSize < minPickedChunkSize || minSize > maxPickedChunkSize ||
+		maxSize < minPickedChunkSize || maxSize > maxPickedChunkSize {
+		return 0, 0, errors.New("Random part size range must be between 64 MiB and 2000 MiB.")
+	}
+	if minSize > maxSize {
+		return 0, 0, errors.New("Minimum part size must not exceed maximum part size.")
+	}
+	return minSize, maxSize, nil
 }
 
 func preparePickedPaths(paths []string) ([]string, []pickedUploadSource, error) {

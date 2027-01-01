@@ -1090,5 +1090,11 @@
  "Scan to install the Teldrive app": "掃描安裝 Teldrive 應用程式",
  "Scan to install Teldrive": "掃描安裝 Teldrive",
  "Opens the trusted HTTPS address for the installable app. Approve the device once on the computer, then install it from the browser menu or the account page.": "開啟受信任的 HTTPS 位址以使用可安裝應用程式。在電腦端核准這台裝置一次，然後從瀏覽器選單或帳戶頁安裝。",
- "HTTPS is not running yet. Restart Teldrive after enabling LAN access to install the PWA.": "HTTPS 尚未執行。開啟區域網路存取後請重新啟動 Teldrive 以安裝 PWA。"
+ "HTTPS is not running yet. Restart Teldrive after enabling LAN access to install the PWA.": "HTTPS 尚未執行。開啟區域網路存取後請重新啟動 Teldrive 以安裝 PWA。",
+ "Random part size": "隨機分片大小",
+ "Pick a random part size from your range for each file instead of using the fixed preferred size.": "每個檔案從你設定的範圍中隨機選擇分段大小，不再使用固定的偏好大小。",
+ "Part size range": "分段大小範圍",
+ "Each file gets a random size within this inclusive range, aligned to 16 MiB. Defaults to 512–1024 MiB.": "每個檔案會在此範圍內（含首尾）隨機取一個分段大小，以 16 MiB 對齊。預設 512–1024 MiB。",
+ "Minimum part size in MiB": "最小分段大小（MiB）",
+ "Maximum part size in MiB": "最大分段大小（MiB）"
 }

@@ -85,6 +85,88 @@ func TestNormalizeUploadChunkSizeMatchesRclone(t *testing.T) {
 	}
 }
 
+func TestNormalizeRandomUploadChunkRange(t *testing.T) {
+	minChunk, maxChunk, err := normalizeRandomUploadChunkRange(0, 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if minChunk != 512<<20 || maxChunk != 1024<<20 {
+		t.Fatalf("default range = %d..%d, want 512..1024 MiB", minChunk, maxChunk)
+	}
+	minChunk, maxChunk, err = normalizeRandomUploadChunkRange(71<<20, 123<<20)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if minChunk != 64<<20 || maxChunk != 128<<20 {
+		t.Fatalf("aligned range = %d..%d, want 64..128 MiB", minChunk, maxChunk)
+	}
+	minChunk, maxChunk, err = normalizeRandomUploadChunkRange(512<<20, 512<<20)
+	if err != nil || minChunk != maxChunk {
+		t.Fatalf("single-value range = %d..%d, %v", minChunk, maxChunk, err)
+	}
+	if _, _, err := normalizeRandomUploadChunkRange(1024<<20, 512<<20); err == nil {
+		t.Fatal("a reversed range must be rejected")
+	}
+	if _, _, err := normalizeRandomUploadChunkRange(63<<20, 512<<20); err == nil {
+		t.Fatal("a range below 64 MiB must be rejected")
+	}
+}
+
+func TestRandomUploadChunkSizeStaysAlignedInsideRange(t *testing.T) {
+	minChunk, maxChunk := int64(64<<20), int64(96<<20)
+	seen := make(map[int64]struct{})
+	for range 200 {
+		got, err := randomUploadChunkSizeInRange(minChunk, maxChunk)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if got < minChunk || got > maxChunk {
+			t.Fatalf("chunk size %d outside %d..%d", got, minChunk, maxChunk)
+		}
+		if got%uploadChunkBlock != 0 {
+			t.Fatalf("chunk size %d is not aligned to %d", got, uploadChunkBlock)
+		}
+		seen[got] = struct{}{}
+	}
+	if len(seen) < 2 {
+		t.Fatalf("200 draws produced only %d distinct chunk sizes", len(seen))
+	}
+	for _, bad := range [][2]int64{{65 << 20, 80 << 20}, {80 << 20, 64 << 20}, {64 << 20, 80<<20 + 1}} {
+		if _, err := randomUploadChunkSizeInRange(bad[0], bad[1]); err == nil {
+			t.Fatalf("randomUploadChunkSizeInRange(%d, %d) succeeded", bad[0], bad[1])
+		}
+	}
+}
+
+func TestUploadBatchWorkerUsesFreshRandomChunkSizePerFile(t *testing.T) {
+	draws := 0
+	worker := &UploadBatchWorker{randomChunkSize: func(minChunk, maxChunk int64) (int64, error) {
+		if minChunk != 256<<20 || maxChunk != 768<<20 {
+			t.Fatalf("picker range = %d..%d, want 256..768 MiB", minChunk, maxChunk)
+		}
+		draws++
+		return minChunk + int64(draws-1)*uploadChunkBlock, nil
+	}}
+	minChunk, maxChunk, err := normalizeRandomUploadChunkRange(256<<20, 768<<20)
+	if err != nil {
+		t.Fatal(err)
+	}
+	first, err := worker.pickRandomChunkSize(minChunk, maxChunk)
+	if err != nil {
+		t.Fatal(err)
+	}
+	second, err := worker.pickRandomChunkSize(minChunk, maxChunk)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if draws != 2 {
+		t.Fatalf("picker called %d times, want 2 (once per file)", draws)
+	}
+	if first == second || first != minChunk || second != minChunk+uploadChunkBlock {
+		t.Fatalf("picked sizes = %d, %d", first, second)
+	}
+}
+
 func TestExpandLocalSourceRecursesAndFilters(t *testing.T) {
 	root := t.TempDir()
 	if err := os.MkdirAll(filepath.Join(root, "nested"), 0o700); err != nil {

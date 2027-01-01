@@ -156,6 +156,7 @@ async function installFileApi(page: Page) {
         parentId?: string;
         size: number;
         encryption: boolean;
+        preferredPartSize?: number;
       };
       uploadSequence++;
       return route.fulfill({
@@ -166,7 +167,7 @@ async function installFileApi(page: Page) {
           parentId: body.parentId,
           name: body.name,
           expectedSize: body.size,
-          partSize: 512 * 1024 * 1024,
+          partSize: body.preferredPartSize ?? 512 * 1024 * 1024,
           state: "open",
           encryption: body.encryption,
           conflictPolicy: "rename",
@@ -414,6 +415,169 @@ test("upload settings retain an existing valid chunk choice", async ({ page }) =
   await expect(page.getByRole("textbox", { name: /Preferred part size in MiB/ })).toHaveValue(
     "640",
   );
+});
+
+test("random upload settings switch between the fixed size and an editable range", async ({
+  page,
+}) => {
+  await page.goto("/settings/uploads");
+  const randomPartSize = page.getByRole("switch", { name: "Random part size" });
+  const preferred = page.getByRole("textbox", { name: /Preferred part size in MiB/ });
+  await expect(randomPartSize).not.toBeChecked();
+  await expect(preferred).toHaveValue("512");
+  await preferred.fill("640");
+  await preferred.blur();
+
+  await randomPartSize.press("Space");
+  await expect(randomPartSize).toBeChecked();
+  await expect(preferred).toHaveCount(0);
+
+  const minPartSize = page.getByRole("textbox", { name: "Minimum part size in MiB" });
+  const maxPartSize = page.getByRole("textbox", { name: "Maximum part size in MiB" });
+  await expect(minPartSize).toHaveValue("512");
+  await expect(maxPartSize).toHaveValue("1,024");
+
+  await minPartSize.fill("521");
+  await minPartSize.blur();
+  await expect(minPartSize).toHaveValue("528");
+  await maxPartSize.fill("3000");
+  await maxPartSize.blur();
+  await expect(maxPartSize).toHaveValue("2,000");
+  await expect
+    .poll(() =>
+      page.evaluate(() => JSON.parse(localStorage.getItem("teldrive.upload-settings.v2") || "{}")),
+    )
+    .toMatchObject({
+      randomPartSize: true,
+      preferredPartSize: 640 * 1024 * 1024,
+      randomMinPartSize: 528 * 1024 * 1024,
+      randomMaxPartSize: 2000 * 1024 * 1024,
+    });
+
+  await maxPartSize.fill("600");
+  await maxPartSize.blur();
+  await expect(maxPartSize).toHaveValue("608");
+  await minPartSize.fill("1200");
+  await minPartSize.blur();
+  await expect(minPartSize).toHaveValue("1,200");
+  await expect(maxPartSize).toHaveValue("1,200");
+
+  await randomPartSize.press("Space");
+  await expect(randomPartSize).not.toBeChecked();
+  await expect(minPartSize).toHaveCount(0);
+  await expect(preferred).toHaveValue("640");
+  await expect
+    .poll(() =>
+      page.evaluate(() => JSON.parse(localStorage.getItem("teldrive.upload-settings.v2") || "{}")),
+    )
+    .toMatchObject({
+      randomPartSize: false,
+      preferredPartSize: 640 * 1024 * 1024,
+      randomMinPartSize: 1200 * 1024 * 1024,
+      randomMaxPartSize: 1200 * 1024 * 1024,
+    });
+});
+
+test("random upload settings pick an aligned size inside the configured range", async ({
+  page,
+}) => {
+  await page.addInitScript(() => {
+    const MiB = 1024 * 1024;
+    localStorage.setItem(
+      "teldrive.upload-settings.v2",
+      JSON.stringify({
+        randomPartSize: true,
+        randomMinPartSize: 64 * MiB,
+        randomMaxPartSize: 96 * MiB,
+      }),
+    );
+  });
+  const uploadRequests: Array<{ preferredPartSize?: number }> = [];
+  page.on("request", (request) => {
+    if (request.method() !== "POST") return;
+    if (new URL(request.url()).pathname.endsWith("/api/v1/uploads")) {
+      uploadRequests.push(request.postDataJSON());
+    }
+  });
+
+  await page.goto("/files");
+  await page.getByRole("button", { name: "Upload", exact: true }).click();
+  const fileChooserPromise = page.waitForEvent("filechooser");
+  await page.getByRole("menuitem", { name: "Upload files" }).click();
+  const fileChooser = await fileChooserPromise;
+  await fileChooser.setFiles({
+    name: "random-part.bin",
+    mimeType: "application/octet-stream",
+    buffer: Buffer.from("random part size"),
+  });
+
+  await expect.poll(() => uploadRequests.length).toBe(1);
+  const MiB = 1024 * 1024;
+  expect([64, 80, 96].map((value) => value * MiB)).toContain(
+    uploadRequests[0].preferredPartSize,
+  );
+});
+
+test("backend upload picker forwards the random size range", async ({ page, isMobile }) => {
+  test.skip(isMobile, "the native backend picker only exists on the local computer");
+  const MiB = 1024 * 1024;
+  await page.addInitScript(() => {
+    localStorage.setItem(
+      "teldrive.upload-settings.v2",
+      JSON.stringify({
+        randomPartSize: true,
+        randomMinPartSize: 256 * 1024 * 1024,
+        randomMaxPartSize: 768 * 1024 * 1024,
+      }),
+    );
+  });
+  await page.route("**/api/system/status", (route) =>
+    route.fulfill({
+      json: {
+        address: "127.0.0.1:18787",
+        url: "http://127.0.0.1:18787/",
+        networkEnabled: false,
+        boundToNetwork: false,
+        pendingDevices: 0,
+        desktop: true,
+      },
+    }),
+  );
+  await page.route("**/api/desktop/downloads", (route) => {
+    if (route.request().method() === "GET") {
+      return route.fulfill({
+        json: {
+          downloadDir: "C:\\Users\\fixture\\Downloads",
+          askEveryTime: false,
+          uploadMode: "backend",
+          canChoose: true,
+        },
+      });
+    }
+    return route.fallback();
+  });
+  let picked: Record<string, unknown> | undefined;
+  await page.route("**/api/desktop/upload/pick", async (route) => {
+    picked = route.request().postDataJSON();
+    await route.fulfill({
+      status: 201,
+      json: {
+        jobId: "1",
+        batchId: crypto.randomUUID(),
+        sources: [{ name: "fixture.bin", kind: "file", size: 1 }],
+      },
+    });
+  });
+
+  await page.goto("/files");
+  await page.getByRole("button", { name: "Upload", exact: true }).click();
+  await page.getByRole("menuitem", { name: "Upload files" }).click();
+  await expect.poll(() => picked).not.toBeUndefined();
+  expect(picked).toMatchObject({
+    randomPartSize: true,
+    minPartSize: 256 * MiB,
+    maxPartSize: 768 * MiB,
+  });
 });
 
 test("React Aria file selection supports replacement, ranges, select all, and escape", async ({

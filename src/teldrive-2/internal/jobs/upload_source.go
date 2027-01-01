@@ -2,11 +2,13 @@ package jobs
 
 import (
 	"context"
+	cryptorand "crypto/rand"
 	"errors"
 	"fmt"
 	tddb "github.com/tgdrive/teldrive/v2/internal/database"
 	"io"
 	"math"
+	"math/big"
 	"mime"
 	"net"
 	"net/http"
@@ -49,6 +51,11 @@ const (
 	minUploadChunk     = int64(64 * 1024 * 1024)
 	maxUploadChunk     = int64(2000 * 1024 * 1024)
 	defaultUploadChunk = int64(512 * 1024 * 1024)
+	// Random multipart sizing defaults to the range shown in the upload
+	// settings. A value outside this range needs an explicit setting; these are
+	// only fallbacks for requests that enable randomness without a range.
+	defaultRandomMinUploadChunk = int64(512 * 1024 * 1024)
+	defaultRandomMaxUploadChunk = int64(1024 * 1024 * 1024)
 )
 
 type UploadSource struct {
@@ -72,7 +79,13 @@ type UploadBatchArgs struct {
 	MaxSize         string            `json:"max_size,omitempty"`
 	PartConcurrency int               `json:"part_concurrency,omitempty"`
 	ChunkSize       int64             `json:"chunk_size,omitempty"`
-	Encryption      bool              `json:"encryption,omitempty"`
+	// RandomPartSize makes each expanded file pick its own part size from the
+	// inclusive [MinPartSize, MaxPartSize] range. UploadSourceArgs still stores
+	// one fixed ChunkSize, so a retried file keeps the size it started with.
+	RandomPartSize bool  `json:"random_part_size,omitempty"`
+	MinPartSize    int64 `json:"min_part_size,omitempty"`
+	MaxPartSize    int64 `json:"max_part_size,omitempty"`
+	Encryption     bool  `json:"encryption,omitempty"`
 	// ConflictPolicy controls what happens when the destination already has a
 	// file with this name. Empty keeps the original background-import default
 	// (replace), so queued jobs from before this field existed behave the same.
@@ -118,6 +131,7 @@ type UploadBatchWorker struct {
 	httpClient       *http.Client
 	catalog          *catalog.Service
 	localImportRoots []string
+	randomChunkSize  func(minChunk, maxChunk int64) (int64, error)
 }
 
 func NewUploadBatchWorker(httpClient *http.Client, catalogService *catalog.Service, localImportRoots ...[]string) *UploadBatchWorker {
@@ -160,6 +174,13 @@ func (w *UploadBatchWorker) Work(ctx context.Context, job *Task[UploadBatchArgs]
 	if err != nil {
 		return err
 	}
+	minChunk, maxChunk := int64(0), int64(0)
+	if job.Args.RandomPartSize {
+		minChunk, maxChunk, err = normalizeRandomUploadChunkRange(job.Args.MinPartSize, job.Args.MaxPartSize)
+		if err != nil {
+			return err
+		}
+	}
 	batchID := job.Args.BatchID
 	if _, err := uuid.Parse(batchID); err != nil {
 		return fmt.Errorf("%w: invalid batch id", errInvalidUploadSource)
@@ -172,7 +193,14 @@ func (w *UploadBatchWorker) Work(ctx context.Context, job *Task[UploadBatchArgs]
 			return err
 		}
 		for _, file := range files {
-			args := UploadSourceArgs{BatchID: batchID, SourceIndex: index, UserID: job.Args.UserID, ParentID: parentID, Source: file, PartConcurrency: partConcurrency, ChunkSize: chunkSize, Encryption: job.Args.Encryption, ConflictPolicy: job.Args.ConflictPolicy}
+			fileChunkSize := chunkSize
+			if job.Args.RandomPartSize {
+				fileChunkSize, err = w.pickRandomChunkSize(minChunk, maxChunk)
+				if err != nil {
+					return fmt.Errorf("choose random upload part size: %w", err)
+				}
+			}
+			args := UploadSourceArgs{BatchID: batchID, SourceIndex: index, UserID: job.Args.UserID, ParentID: parentID, Source: file, PartConcurrency: partConcurrency, ChunkSize: fileChunkSize, Encryption: job.Args.Encryption, ConflictPolicy: job.Args.ConflictPolicy}
 			insertParams = append(insertParams, InsertManyParams{Args: args})
 			index++
 		}
@@ -526,6 +554,48 @@ func normalizeUploadChunkSize(value int64) (int64, error) {
 	}
 	aligned := ((value + uploadChunkBlock/2) / uploadChunkBlock) * uploadChunkBlock
 	return min(aligned, maxUploadChunk), nil
+}
+
+func normalizeRandomUploadChunkRange(minChunk, maxChunk int64) (int64, int64, error) {
+	if minChunk <= 0 {
+		minChunk = defaultRandomMinUploadChunk
+	}
+	if maxChunk <= 0 {
+		maxChunk = defaultRandomMaxUploadChunk
+	}
+	normalizedMin, err := normalizeUploadChunkSize(minChunk)
+	if err != nil {
+		return 0, 0, err
+	}
+	normalizedMax, err := normalizeUploadChunkSize(maxChunk)
+	if err != nil {
+		return 0, 0, err
+	}
+	if normalizedMin > normalizedMax {
+		return 0, 0, fmt.Errorf("%w: minimum chunk size exceeds maximum chunk size", errInvalidUploadSource)
+	}
+	return normalizedMin, normalizedMax, nil
+}
+
+// pickRandomChunkSize uses crypto/rand so a new file does not repeat a
+// predictable pattern. Choices are inclusive and aligned to uploadChunkBlock.
+func (w *UploadBatchWorker) pickRandomChunkSize(minChunk, maxChunk int64) (int64, error) {
+	if w.randomChunkSize != nil {
+		return w.randomChunkSize(minChunk, maxChunk)
+	}
+	return randomUploadChunkSizeInRange(minChunk, maxChunk)
+}
+
+func randomUploadChunkSizeInRange(minChunk, maxChunk int64) (int64, error) {
+	if minChunk <= 0 || maxChunk < minChunk || minChunk%uploadChunkBlock != 0 || maxChunk%uploadChunkBlock != 0 {
+		return 0, fmt.Errorf("%w: invalid random chunk size range", errInvalidUploadSource)
+	}
+	choices := (maxChunk-minChunk)/uploadChunkBlock + 1
+	drawn, err := cryptorand.Int(cryptorand.Reader, big.NewInt(choices))
+	if err != nil {
+		return 0, err
+	}
+	return minChunk + drawn.Int64()*uploadChunkBlock, nil
 }
 
 func normalizeUploadConflictPolicy(value string) (sqlcgen.NameConflictPolicy, error) {

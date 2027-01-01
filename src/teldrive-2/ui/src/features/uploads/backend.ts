@@ -50,6 +50,9 @@ export type PickUploadInput = {
   conflictPolicy: NameConflictPolicy;
   partSize: number;
   partConcurrency: number;
+  randomPartSize: boolean;
+  minPartSize: number;
+  maxPartSize: number;
 };
 
 /** True only when this page is running on the computer that hosts Teldrive. */

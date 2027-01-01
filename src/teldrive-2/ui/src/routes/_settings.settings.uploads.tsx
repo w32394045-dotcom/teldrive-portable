@@ -7,7 +7,16 @@ import { queryKeys } from "@/api/query-keys";
 import { currentUserQueryOptions } from "@/auth/queries";
 import { SettingsPageHeader, SettingsRow, SettingsSection } from "@/components/settings-layout";
 import { desktopSettingsQueryOptions, updateDesktopSettings } from "@/features/desktop/config";
-import { MAX_PART_SIZE_MIB, normalizePartSizeMiB, useUploadStore } from "@/features/uploads/store";
+import {
+  DEFAULT_RANDOM_MAX_PART_SIZE_MIB,
+  DEFAULT_RANDOM_MIN_PART_SIZE_MIB,
+  MAX_PART_SIZE_MIB,
+  MAX_RANDOM_PART_SIZE_MIB,
+  MIN_RANDOM_PART_SIZE_MIB,
+  normalizePartSizeMiB,
+  normalizeRandomPartSizeMiB,
+  useUploadStore,
+} from "@/features/uploads/store";
 import { t } from "@/i18n";
 import { getQueryClient } from "@/lib/queryClient";
 import { userMessage } from "@/api/errors";
@@ -143,11 +152,37 @@ function UploadSettings() {
           </NumberField>
         </SettingsRow>
         <SettingsRow
-          label={t("Preferred part size")}
-          description={t("Defaults to 512 MiB. Values are rounded to the nearest 16 MiB for encrypted uploads; the server may choose a different size.")}
+          label={t("Random part size")}
+          description={t("Pick a random part size from your range for each file instead of using the fixed preferred size.")}
         >
-          <PartSizeField />
+          <Switch
+            aria-label={t("Random part size")}
+            isSelected={settings.randomPartSize}
+            onChange={(isSelected) => setSettings({ randomPartSize: isSelected })}
+          >
+            <Switch.Content>
+              <Switch.Control>
+                <Switch.Thumb />
+              </Switch.Control>
+              <Label>{t("Random part size")}</Label>
+            </Switch.Content>
+          </Switch>
         </SettingsRow>
+        {settings.randomPartSize ? (
+          <SettingsRow
+            label={t("Part size range")}
+            description={t("Each file gets a random size within this inclusive range, aligned to 16 MiB. Defaults to 512–1024 MiB.")}
+          >
+            <RandomPartSizeFields />
+          </SettingsRow>
+        ) : (
+          <SettingsRow
+            label={t("Preferred part size")}
+            description={t("Defaults to 512 MiB. Values are rounded to the nearest 16 MiB for encrypted uploads; the server may choose a different size.")}
+          >
+            <PartSizeField />
+          </SettingsRow>
+        )}
       </SettingsSection>
     </div>
   );
@@ -185,5 +220,93 @@ function PartSizeField() {
         <NumberField.IncrementButton />
       </NumberField.Group>
     </NumberField>
+  );
+}
+
+function RandomPartSizeFields() {
+  const minBytes = useUploadStore((state) => state.settings.randomMinPartSize);
+  const maxBytes = useUploadStore((state) => state.settings.randomMaxPartSize);
+  const setSettings = useUploadStore((state) => state.setSettings);
+  const [minValue, setMinValue] = useState(minBytes / 1024 / 1024);
+  const [maxValue, setMaxValue] = useState(maxBytes / 1024 / 1024);
+  const minRef = useRef(minValue);
+  const maxRef = useRef(maxValue);
+
+  const commitMin = () => {
+    const min = normalizeRandomPartSizeMiB(minRef.current, DEFAULT_RANDOM_MIN_PART_SIZE_MIB);
+    const max = Math.max(
+      min,
+      normalizeRandomPartSizeMiB(maxRef.current, DEFAULT_RANDOM_MAX_PART_SIZE_MIB),
+    );
+    minRef.current = min;
+    maxRef.current = max;
+    setMinValue(min);
+    setMaxValue(max);
+    setSettings({
+      randomMinPartSize: min * 1024 * 1024,
+      randomMaxPartSize: max * 1024 * 1024,
+    });
+  };
+
+  const commitMax = () => {
+    const max = normalizeRandomPartSizeMiB(maxRef.current, DEFAULT_RANDOM_MAX_PART_SIZE_MIB);
+    const min = Math.min(
+      max,
+      normalizeRandomPartSizeMiB(minRef.current, DEFAULT_RANDOM_MIN_PART_SIZE_MIB),
+    );
+    minRef.current = min;
+    maxRef.current = max;
+    setMinValue(min);
+    setMaxValue(max);
+    setSettings({
+      randomMinPartSize: min * 1024 * 1024,
+      randomMaxPartSize: max * 1024 * 1024,
+    });
+  };
+
+  return (
+    <div className="grid grid-cols-[minmax(0,1fr)_auto_minmax(0,1fr)] items-center gap-2">
+      <NumberField
+        aria-label={t("Minimum part size in MiB")}
+        value={minValue}
+        minValue={MIN_RANDOM_PART_SIZE_MIB}
+        maxValue={MAX_RANDOM_PART_SIZE_MIB}
+        onChange={(next) => {
+          minRef.current = next ?? DEFAULT_RANDOM_MIN_PART_SIZE_MIB;
+          setMinValue(minRef.current);
+        }}
+        onBlur={commitMin}
+      >
+        <Label className="sr-only">{t("Minimum part size in MiB")}</Label>
+        <NumberField.Group>
+          <NumberField.DecrementButton />
+          <NumberField.Input />
+          <span className="pr-2 text-xs text-muted">MiB</span>
+          <NumberField.IncrementButton />
+        </NumberField.Group>
+      </NumberField>
+      <span aria-hidden="true" className="text-xs text-muted">
+        –
+      </span>
+      <NumberField
+        aria-label={t("Maximum part size in MiB")}
+        value={maxValue}
+        minValue={MIN_RANDOM_PART_SIZE_MIB}
+        maxValue={MAX_RANDOM_PART_SIZE_MIB}
+        onChange={(next) => {
+          maxRef.current = next ?? DEFAULT_RANDOM_MAX_PART_SIZE_MIB;
+          setMaxValue(maxRef.current);
+        }}
+        onBlur={commitMax}
+      >
+        <Label className="sr-only">{t("Maximum part size in MiB")}</Label>
+        <NumberField.Group>
+          <NumberField.DecrementButton />
+          <NumberField.Input />
+          <span className="pr-2 text-xs text-muted">MiB</span>
+          <NumberField.IncrementButton />
+        </NumberField.Group>
+      </NumberField>
+    </div>
   );
 }

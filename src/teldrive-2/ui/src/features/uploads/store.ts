@@ -43,6 +43,9 @@ export type UploadSettings = {
   conflictPolicy: NameConflictPolicy;
   concurrency: number;
   preferredPartSize: number;
+  randomPartSize: boolean;
+  randomMinPartSize: number;
+  randomMaxPartSize: number;
 };
 
 type UploadState = {
@@ -69,6 +72,10 @@ const MIB = 1024 * 1024;
 export const DEFAULT_PART_SIZE_MIB = 512;
 export const MAX_PART_SIZE_MIB = 2048;
 export const PART_SIZE_STEP_MIB = 16;
+export const MIN_RANDOM_PART_SIZE_MIB = 64;
+export const MAX_RANDOM_PART_SIZE_MIB = 2000;
+export const DEFAULT_RANDOM_MIN_PART_SIZE_MIB = 512;
+export const DEFAULT_RANDOM_MAX_PART_SIZE_MIB = 1024;
 
 export function normalizePartSizeMiB(value: number) {
   if (!Number.isFinite(value)) return DEFAULT_PART_SIZE_MIB;
@@ -76,6 +83,39 @@ export function normalizePartSizeMiB(value: number) {
     PART_SIZE_STEP_MIB,
     Math.min(MAX_PART_SIZE_MIB, Math.round(value / PART_SIZE_STEP_MIB) * PART_SIZE_STEP_MIB),
   );
+}
+
+/** The local uploader and the backend importer both accept this range. */
+export function normalizeRandomPartSizeMiB(value: number, fallback: number) {
+  if (!Number.isFinite(value)) return fallback;
+  return Math.max(
+    MIN_RANDOM_PART_SIZE_MIB,
+    Math.min(MAX_RANDOM_PART_SIZE_MIB, Math.round(value / PART_SIZE_STEP_MIB) * PART_SIZE_STEP_MIB),
+  );
+}
+
+/**
+ * The size used by one new upload session. The disabled path is the same
+ * fixed preferred size as before; the enabled path draws an aligned size from
+ * the inclusive user range. Once a session exists its server-side part size is
+ * reused, so retries and resumed uploads never change splitting halfway.
+ */
+export function partSizeForUpload(settings: UploadSettings, random = Math.random) {
+  if (!settings.randomPartSize) return settings.preferredPartSize;
+  const min = normalizeRandomPartSizeMiB(
+    Number(settings.randomMinPartSize) / MIB,
+    DEFAULT_RANDOM_MIN_PART_SIZE_MIB,
+  );
+  const max = normalizeRandomPartSizeMiB(
+    Number(settings.randomMaxPartSize) / MIB,
+    DEFAULT_RANDOM_MAX_PART_SIZE_MIB,
+  );
+  const lower = Math.min(min, max);
+  const upper = Math.max(min, max);
+  const choices = Math.round((upper - lower) / PART_SIZE_STEP_MIB) + 1;
+  const drawn = random();
+  const safeDraw = Number.isFinite(drawn) ? Math.min(Math.max(drawn, 0), 0.999999999) : 0;
+  return (lower + Math.floor(safeDraw * choices) * PART_SIZE_STEP_MIB) * MIB;
 }
 
 function discardLegacyPersistedTasks() {
@@ -111,12 +151,27 @@ function readSettings(): UploadSettings {
       conflictPolicy: "rename",
       concurrency: 3,
       preferredPartSize: DEFAULT_PART_SIZE_MIB * MIB,
+      randomPartSize: false,
+      randomMinPartSize: DEFAULT_RANDOM_MIN_PART_SIZE_MIB * MIB,
+      randomMaxPartSize: DEFAULT_RANDOM_MAX_PART_SIZE_MIB * MIB,
       ...JSON.parse(localStorage.getItem(settingsKey) || "{}"),
     } as UploadSettings;
     settings.encryption = settings.encryption === true;
     settings.conflictPolicy = normalizeConflictPolicy(settings.conflictPolicy);
     settings.concurrency = normalizeConcurrency(settings.concurrency);
     settings.preferredPartSize = normalizePartSizeMiB(settings.preferredPartSize / MIB) * MIB;
+    settings.randomPartSize = settings.randomPartSize === true;
+    let min = normalizeRandomPartSizeMiB(
+      Number(settings.randomMinPartSize) / MIB,
+      DEFAULT_RANDOM_MIN_PART_SIZE_MIB,
+    );
+    let max = normalizeRandomPartSizeMiB(
+      Number(settings.randomMaxPartSize) / MIB,
+      DEFAULT_RANDOM_MAX_PART_SIZE_MIB,
+    );
+    if (min > max) [min, max] = [max, min];
+    settings.randomMinPartSize = min * MIB;
+    settings.randomMaxPartSize = max * MIB;
     return settings;
   } catch {
     return {
@@ -124,6 +179,9 @@ function readSettings(): UploadSettings {
       conflictPolicy: "rename",
       concurrency: 3,
       preferredPartSize: DEFAULT_PART_SIZE_MIB * MIB,
+      randomPartSize: false,
+      randomMinPartSize: DEFAULT_RANDOM_MIN_PART_SIZE_MIB * MIB,
+      randomMaxPartSize: DEFAULT_RANDOM_MAX_PART_SIZE_MIB * MIB,
     };
   }
 }
@@ -209,6 +267,26 @@ export const useUploadStore = create<UploadState>((set, get) => ({
     if (patch.preferredPartSize !== undefined) {
       settings.preferredPartSize = normalizePartSizeMiB(patch.preferredPartSize / MIB) * MIB;
     }
+    if (patch.randomPartSize !== undefined) settings.randomPartSize = patch.randomPartSize === true;
+    if (patch.randomMinPartSize !== undefined || patch.randomMaxPartSize !== undefined) {
+      let min = normalizeRandomPartSizeMiB(
+        Number(settings.randomMinPartSize) / MIB,
+        DEFAULT_RANDOM_MIN_PART_SIZE_MIB,
+      );
+      let max = normalizeRandomPartSizeMiB(
+        Number(settings.randomMaxPartSize) / MIB,
+        DEFAULT_RANDOM_MAX_PART_SIZE_MIB,
+      );
+      if (patch.randomMinPartSize !== undefined && patch.randomMaxPartSize === undefined) {
+        max = Math.max(min, max);
+      } else if (patch.randomMaxPartSize !== undefined && patch.randomMinPartSize === undefined) {
+        min = Math.min(min, max);
+      } else if (min > max) {
+        min = max;
+      }
+      settings.randomMinPartSize = min * MIB;
+      settings.randomMaxPartSize = max * MIB;
+    }
     localStorage.setItem(settingsKey, JSON.stringify(settings));
     set({ settings });
     queueMicrotask(schedule);
@@ -273,7 +351,7 @@ async function getOrCreateSession(task: UploadTask, signal: AbortSignal): Promis
       modTime: new Date(task.modTime).toISOString(),
       encryption: settings.encryption,
       conflictPolicy: settings.conflictPolicy,
-      preferredPartSize: settings.preferredPartSize,
+      preferredPartSize: partSizeForUpload(settings),
     }),
     signal,
   });

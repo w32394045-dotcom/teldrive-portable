@@ -636,8 +636,13 @@ export function FileManagerPage({
         parentId: location.parentId,
         encryption: uploadSettings.encryption,
         conflictPolicy: uploadSettings.conflictPolicy,
-        partSize: Math.min(uploadSettings.preferredPartSize, 2000 * 1024 * 1024),
+        partSize: uploadSettings.randomPartSize
+          ? uploadSettings.randomMinPartSize
+          : Math.min(uploadSettings.preferredPartSize, 2000 * 1024 * 1024),
         partConcurrency: Math.max(1, Math.min(16, uploadSettings.concurrency)),
+        randomPartSize: uploadSettings.randomPartSize,
+        minPartSize: uploadSettings.randomMinPartSize,
+        maxPartSize: uploadSettings.randomMaxPartSize,
       });
       noteBackendBatch(picked);
     } catch (error) {
