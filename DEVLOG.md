@@ -6,7 +6,7 @@
 | --- | --- |
 | 项目 | Teldrive Portable v3（仓库 `w32394045-dotcom/teldrive-portable`） |
 | 最近更新 | 2027-01-01（Asia/Shanghai） |
-| 最新版本 | v3.4.1，tag `v3.4.1` = `f5e7e52` |
+| 最新版本 | v3.5.0，tag `v3.5.0` = `618b1f4` |
 | 详细交接 | `.dsh/skills/teldrive-v3-migration/SKILL.md`；长期记忆 `~/.dsh/skills/teldrive-memory/SKILL.md` |
 | 依据 | 用户反馈原话、GitHub Actions 运行结果、Release 资产、本机命令输出、`%LOCALAPPDATA%\Teldrive\logs\teldrive.log` |
 | 标注约定 | **已实测**＝本机实际运行/查询过；**待真机**＝模拟或单测过关但未在真实手机确认；**推断**＝未直接验证 |
@@ -15,6 +15,7 @@
 
 | 版本 | 代码提交 | 关键内容 | CI / Release | 产物 |
 | --- | --- | --- | --- | --- |
+| v3.5.0 | `618b1f4` | 外部播放：固定短链接、二维码、到期硬关闭、时长/协议设置 | CI #28（53159364845）/ Release #23（53159368085），均 success | Setup 20747 KB、zip 26911 KB、SHA256SUMS |
 | v3.4.1 | `f5e7e52` | 视频 Range 请求复用热 Telegram 下载客户端，修复打开慢/反复缓冲 | CI #26（53152340642）/ Release #22（53152345307），均 success | Setup 20692 KB、zip 26849 KB、SHA256SUMS |
 | v3.4.0 | `d6b8c55` | 可选随机上传分片大小（用户范围，默认 512–1024 MiB） | CI #24（53150520734）/ Release #21（53150527522），均 success | Setup 20701 KB、zip 26848 KB、SHA256SUMS |
 | v3.3.2 | `302a40e` | 修复 `/storage` 必然 500 | CI #21（53119933524）/ Release #20（53119938742），均 success | Setup 20693 KB、zip 26845 KB、SHA256SUMS |
@@ -215,7 +216,55 @@
 - 资产：`Teldrive-Setup-3.4.1.exe` 20692 KB、`teldrive-2-win64.zip` 26849 KB、`SHA256SUMS`。
 - 更新方式：退出旧版 → 安装 v3.4.1 → 正常打开长视频；旧配置中的 `download-client-pool = false` 会被忽略，无需手动改配置。
 
-## 7. 可复用坑清单
+## 7. v3.5.0 — 外部播放短链接管理（2027-01-01）
+
+### 触发与方案
+
+- 用户先讨论 VLC 外挂、ffmpeg 自建转码播放器，最后定下更简单的方向：**不内嵌播放器、不转码，让外部播放器直接读取 Teldrive 的临时串流地址**；浏览器只做文件/通道管理。VLC/MPV/手机本地播放器自己处理 E-AC-3/DDP、MKV、多音轨和内嵌字幕。
+- 用户要求：侧栏新增管理入口，链接固定短路径按文件走，6–12h 自动关闭且到时间真正断流；可删除、延长时间、提前结束；设置中提供 `10m / 30m / 1h / 6h / 12h / 无时间限制 / 自定义`，以及协议选项。UI 保持简洁，不堆砌。
+- 最终实现：侧栏「外部播放」在「共享给我」下、「存储」上；手机端不增底部第六项，改由账户页快捷入口 + 设置菜单进入。主管理页与设置子页分开：管理页管当前链接，设置页管生成规则。
+
+### 改动
+
+| 文件 / 包 | 改动 |
+| --- | --- |
+| `internal/streamlinks/store.go` | 新包：JSON 持久化（数据目录 `external-playback.json`，0600）；Settings（默认时长秒数/-1 无限制、protocol）；Grant（fileId、userId、六位短码、protocol、createdAt、expiresAt）；稳定短码（crypto/rand，字符集去除 0/o/1/i/l）；Open 复用有效通道、List/Get/Resolve/Extend/Revoke/RevokeAll、过期清理；设置归一化 |
+| `internal/app/external_playback.go` | `/api/external-playback/settings`（GET/PUT）、`/links`（GET/POST/DELETE all）、`/links/{fileId}`（GET/DELETE）、`/links/{fileId}/extend`（POST）；owner/admin 鉴权；`/s/{code}/{name}` 公开能力路径（无 Cookie/API Key），GET/HEAD/单段 Range/416；到期 watcher 与手动结束取消活动流；响应含剩余时间、固定 URL、协议、unlimited；HTTP 默认局域网地址（未开局域网则 loopback），HTTPS 使用局域网 HTTPS 端口 |
+| `internal/app/webdav.go`、`app.go` | newExtraAPI 加载外部播放 store；注入 externalLinks/externalStream；管理接口经 security + CSRF 中间件，公开 `/s/` 只经 security；数据目录传入 |
+| `ui/src/routes/external-playback.tsx`、`features/streams/external-playback-page.tsx` | 管理页：空状态、链接列表、剩余时间/到期时间、复制、二维码弹窗、延长弹窗（预设 + 自定义 + 不自动关闭）、结束确认、全部结束 |
+| `ui/src/routes/_settings.settings.external-playback.tsx` | 设置页：默认时长 Select（五预设 + 无限制 + 自定义；自定义分钟/小时/天，1 分钟–365 天）、协议 Select（HTTP 推荐、HTTPS 仅局域网 HTTPS 运行时可用）；改动仅影响新链接 |
+| `ui/src/features/streams/{api.ts,durations.ts,duration-fields.tsx,external-playback-button.tsx}` | 类型/zod schema、query keys、查询与 mutation、时长拆分/格式化、数字+单位输入、播放器入口按钮（当前用户需有 `system.manageUsers`；成功后自动复制链接并提示） |
+| `ui/src/routes/__root.tsx`、`_settings.tsx`、`_settings.settings.index.tsx`、`components/file-preview-dialog.tsx` | 侧栏入口、设置 Security 下入口、账户页移动快捷入口、视频/音频预览顶部「外部播放」按钮 |
+| `ui/src/i18n/messages/{zh-CN,zh-TW,ja,ko}.json` | 新增 59 条外部播放相关文案（时长预设、管理页、错误提示、设置说明） |
+| 测试 | `internal/streamlinks/store_test.go`、`internal/app/external_playback_test.go`、`ui/e2e/external-playback.spec.ts` |
+
+### 验证
+
+| 项 | 命令 / 路径 | 结果 | 标注 |
+| --- | --- | --- | --- |
+| 存储单测 | `go test -count=1 -short ./internal/streamlinks/` | 短码稳定/复用/重启持久化、延长、无限制、撤销、全部撤销、过期清理、设置归一化 PASS | 已实测 |
+| 串流单测 | `go test -count=1 -short ./internal/app/ -run 'TestParseExternalRange|TestExternalStream'` | Range 解析表、206/HEAD/416、撤销 404、过期 404、活动流取消 PASS | 已实测 |
+| 全量 Go | `go build ./...`、`go vet ./internal/... ./cmd/...`、`go test -count=1 -short ./...` | exit 0；app、config、streamlinks 等 ok | 已实测 |
+| UI | `tsc --noEmit -p tsconfig.json`、`vite build` | exit 0；165 assets precompressed | 已实测 |
+| E2E | Playwright `e2e/external-playback.spec.ts --project=chromium --project=mobile` | 4 passed、2 skipped：桌面侧栏顺序、复制/二维码/延长/结束、设置预设/自定义/无限制/协议、视频预览创建并自动复制；移动设置页通过 | 已实测 |
+| 真实二进制 smoke | 临时数据目录 + 端口 18821 启动：`GET /s/doesnotexist`、`GET /api/external-playback/settings` | 404 / 401；应用正常启动，临时进程/目录已清理 | 已实测 |
+| 真实外部播放器取流 | 用户安装后用 VLC/MPV/手机播放器打开 | 未执行 | 待用户确认 |
+
+### 边界与未决
+
+- 内置浏览器播放器本次不改；外部播放解决编解码/多音轨/内嵌字幕，由目标播放器负责。此前讨论的“内置播放器选择字幕/音轨”没有继续实现。
+- `/s/` 是无登录能力链接：有效期内任何能访问该短地址的设备都可读这一文件；关闭后 404，重新开启复用同一短码。请按临时分享链接对待。
+- 协议 HTTPS 仅局域网 HTTPS 运行时可用，且目标播放器需信任本机 CA；HTTP 兼容性最好，但同一局域网链路上是明文（短码足够随机、有效期有限）。
+- 链接地址中的主机按当前网络地址生成；更换局域网 IP 后旧地址无法连接，需要重新获取当前 URL（短码不变）。局域网未开启时生成的 HTTP 地址为本机 loopback，只能本机播放器使用。
+- 尚未用真实 VLC/MPV/手机播放器做安装后取流验证。
+
+### 发布
+
+- commit `618b1f4` push main + tag `v3.5.0`；CI #28（53159364845）success、Release #23（53159368085）success。
+- 资产：`Teldrive-Setup-3.5.0.exe` 20747 KB、`teldrive-2-win64.zip` 26911 KB、`SHA256SUMS`。
+- 更新方式：托盘退出旧版 → 安装 v3.5.0 → 侧栏「外部播放」或视频/音频预览顶部入口；设置 → Security → 外部播放可改默认时长/协议。
+
+## 8. 可复用坑清单
 
 | # | 症状 | 根因 | 修法 | 防复发 |
 | --- | --- | --- | --- | --- |
@@ -224,7 +273,7 @@
 | 3 | 手机装不上 PWA，电脑 localhost 正常 | LAN HTTP 非安全上下文，Chrome 禁用 SW / 安装 | 局域网 HTTPS + 本机 CA 引导页 | `lan_https_test.go` 测 CA、SAN、信任握手、Start |
 | 4 | Windows runner 的 MIME 测试失败 | `.js` 被报成 `application/javascript` 而非 `text/javascript` | 测试同时接受两种标准 MIME；`.webmanifest` 显式设为 `application/manifest+json` | `webui_test.go` |
 
-## 8. 待决 / 遗留
+## 9. 待决 / 遗留
 
 - **待用户确认**：安装 v3.4.0 后真实上传（固定/随机）正常；安装 v3.3.2 后 `/storage` 恢复；手机端 CA 安装后已确认可安装 PWA（用户 2027-01-01 22:xx 反馈“现在可以了”，曾疑为缓存未刷新）。
 - **待真机**：真实手机视频播放与横竖屏方向锁；Android / iPhone 安装本机 CA 的具体系统菜单差异。
@@ -232,3 +281,4 @@
 - **后续候选**：运行中热切换监听、证书/设备状态的全局通知徽标。
 - **待讨论（视频音频）**：长片 E-AC-3/DDP 音轨需要服务端转码为 AAC/Opus（依赖 ffmpeg 体积/缓存/启动延迟）或明确提示不支持；暂未实现。
 - **待讨论（并发访问）**：确认用户所说“同一个设备无法同时访问一个文件”的具体复现（同一手机/浏览器多标签同时打开、还是手机+电脑同时播放）；是否要加同文件共享分块缓存与 singleflight、连接池客户端数、并发上限与限流策略。
+- **待用户确认（v3.5.0）**：真实 VLC/MPV/手机播放器能否用短链接正常播放、延长与到期断流是否如预期；协议 HTTP/HTTPS 与局域网地址可用性。

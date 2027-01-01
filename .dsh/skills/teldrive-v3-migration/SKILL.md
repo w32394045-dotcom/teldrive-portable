@@ -8,9 +8,11 @@ whenToUse: 任何涉及 Teldrive Portable v3 / 去 PostgreSQL / SQLite 迁移 / 
 
 > 用户已明确同意做这次大改，全部功能必须保留。用户对现有 GUI 和 PostgreSQL 极度不满（"越用越恶心"）。
 > 本 skill 是压缩会话后的唯一权威上下文；开工前通读，改完代码同步更新本文件。
-> 面向执行者的可复核工程日志见仓库根 `DEVLOG.md`（v3.3.0–v3.4.1 发布证据、事故根因、验证命令与遗留项）。
+> 面向执行者的可复核工程日志见仓库根 `DEVLOG.md`（v3.3.0–v3.5.0 发布证据、事故根因、验证命令与遗留项）。
 
-## 快速接手（2027-01-01 22:40 最新状态，先读这段）
+## 快速接手（2027-01-01 23:45 最新状态，先读这段）
+
+- **已发布 v3.5.0**：tag `v3.5.0` = main `618b1f4`。Release：https://github.com/w32394045-dotcom/teldrive-portable/releases/tag/v3.5.0 ，资产 `Teldrive-Setup-3.5.0.exe`（20747KB）、`teldrive-2-win64.zip`（26911KB）、`SHA256SUMS`；ci run #28（53159364845）、release run #23（53159368085）success。**新增外部播放短链接**：侧栏「外部播放」（共享给我下、存储上）管理临时通道；视频/音频预览顶部「外部播放」一键创建/复用并自动复制固定短路径 `http(s)://IP:端口/s/六位短码/文件名`（短码按文件固定、关闭期间 404、重新开启复用）。管理页支持复制、二维码、延长（10m/30m/1h/6h/12h/自定义/不自动关闭）、结束单条/全部；设置 → Security → 外部播放可设默认时长（10m/30m/1h/6h/12h/无限制/自定义 1 分钟–365 天；默认 6h）与协议 HTTP/HTTPS（HTTPS 仅局域网 HTTPS 运行时可用；改动仅影响新链接）。服务端状态持久化 `${dataDir}/external-playback.json`；到期或手动结束会取消活动流；`/s/` 无需 Cookie/API Key、支持 GET/HEAD/Range；复用热下载客户端。Go 单测+全量 build/vet/test、UI tsc/build、Playwright 4 passed/2 skipped、真实二进制 404/401 smoke 通过；真实 VLC/MPV/手机播放器取流待用户确认。详见 §12.14 / DEVLOG §7。
 
 - **已发布 v3.4.1**：tag `v3.4.1` = main `f5e7e52`。Release：https://github.com/w32394045-dotcom/teldrive-portable/releases/tag/v3.4.1 ，资产 `Teldrive-Setup-3.4.1.exe`（20692KB）、`teldrive-2-win64.zip`（26849KB）、`SHA256SUMS`；ci run #26（53152340642）、release run #22（53152345307）success。**修复长视频打开慢/播放 1 秒卡 1 秒**：视频 Range 请求原先每个都新建并认证 Telegram 下载客户端（用户 `config.toml` 里 `download-client-pool=false`），现改为始终注入 `DownloadClientPool` 复用已认证连接（仍 5 分钟空闲回收、退出清理）；移除失效的 `download-client-pool` 配置字段但兼容旧配置（`TestLoadAcceptsLegacyDownloadPoolSwitch`）；`download-read-buffers/parallel` 保留。**声音问题尚未修复**：实测用户长片是 `video/x-matroska` + `A_EAC3` 音轨，Chromium 原生 `<video>` 的 `canPlayType(ec-3)` 为空、播放 5 秒音频解码字节为 0，属于浏览器缺少 E-AC-3 解码器，不是缓冲导致。服务端转码（ffmpeg）方案待用户讨论后做。并发访问暂未加锁/共享缓存，待用户澄清具体场景。详见 §12.13。
 
@@ -479,3 +481,30 @@ whenToUse: 任何涉及 Teldrive Portable v3 / 去 PostgreSQL / SQLite 迁移 / 
 - 并发讨论现状：每个 Range 有独立 `Downloader.Open`/`downloadReader`，无全局或每文件互斥锁；但旧配置关闭连接池时并发同文件会成倍启动 Telegram 客户端，放大延迟和限流风险。用户原句“同一个设备无法同时访问一个文件”可能指同一手机/浏览器同时多次打开同一文件，或手机+电脑同时访问同一文件（后一句与“多设备”字面有歧义），下一步先向用户确认具体复现和期望，再决定是否做共享分块缓存/singleflight、连接池客户端数、并发上限。
 - 验证：`go test -count=1 -short ./internal/config/ -run 'TestLoadAcceptsLegacyDownloadPoolSwitch|TestLoadReadsFileAndEnvironment' -v` PASS；`go build ./...`、`go vet ./internal/... ./cmd/...`、`go test -count=1 -short ./...` exit 0；telegramstore 下载池共享/并发/回收测试通过。真实网络下用户播放长视频流畅度待确认。
 - 发布：commit `f5e7e52`，ci #26（53152340642）、release #22（53152345307）success；资产 Teldrive-Setup-3.4.1.exe 20692KB、teldrive-2-win64.zip 26849KB、SHA256SUMS。
+
+### 12.14 v3.5.0（2027-01-01 23:45）：外部播放短链接管理
+
+- 用户讨论过程：先提出随包 VLC（未采纳），再提出用 ffmpeg 自建播放器（未采纳），最后确定“不转码、不内嵌，给外部播放器一个受控串流地址”。用户明确要求：侧栏管理入口、固定短路径、6–12h 自动关闭且到时间真实断流、可删除/延长/提前结束；设置页增加时长预设 `10m/30m/1h/6h/12h/无限制/自定义` 与协议；UI 与原版简洁风格一致。
+- 后端 `internal/streamlinks/store.go`：
+  - 数据文件 `${dataDir}/external-playback.json`（0600）；`Settings{DefaultDurationSeconds,Protocol}`，`DefaultDurationSeconds=-1` 表示无限制，默认 6h/HTTP；`Grant{FileID,UserID,Code,Protocol,CreatedAt,ExpiresAt}`。
+  - 六位短码 `crypto/rand` 取自 `23456789abcdefghjkmnpqrstuvwxyz`（去除 0/o/1/i/l），按文件固定并持久化；Open 对仍有效通道原样返回，不改变 code/protocol/expiry；过期/手动撤销后 grant 移除但 code 保留，重新开启恢复同地址；List/Get/Resolve 会清理过期；Extend 支持追加有限时长或设 unlimited；Revoke/RevokeAll。
+  - `internal/app/external_playback.go`：`/api/external-playback/settings` GET/PUT（仅 owner/admin），`/links` GET/POST/DELETE（全部结束），`/links/{fileId}` GET/DELETE，`/links/{fileId}/extend` POST；`/s/{code}/{name}` 是公开能力路径（无 Cookie/API Key），GET/HEAD、单段 Range、416、`Cache-Control: private,no-store`；Range 读复用 `transfer.Downloader` 和 v3.4.1 热下载客户端。到期 watcher 在 channel 到期时 `cancel()` 活动流；延长会在旧到期时间重新检查并续等；手动 DELETE/全部结束通过活动流注册表立即 cancel。授权信息持久化，失效后新请求 404。
+  - `internal/app/webdav.go`/`app.go`：extraAPI 加载 streamlinks store；配置 `dataDir`；管理接口经 security+CSRF，`/s/` 只经 security。HTTP 基址在开启局域网时用 `networkURLFor` 的 LAN IP，否则用 loopback；HTTPS 用 `lanPWAURL`（或持久化 HTTPS 端口），设置中 HTTPS 仅 `lan.HTTPSRunning() && pwaUrl != ""` 可选。
+- 前端：
+  - 侧栏 `__root.tsx` 在「共享给我」与「存储」之间新增 `External playback`（icon gravity-ui/play，capability `system.manageUsers`）；设置 `_settings.tsx` Security 组 Local network 下新增子页；移动端账户页快捷入口（不增底部第六项）。
+  - `routes/external-playback.tsx` + `features/streams/external-playback-page.tsx`：列表/空状态/全部结束；每行文件名、固定 URL、剩余时间、到期时间；操作复制链接、二维码、延长（弹窗：+10m/+30m/+1h/+6h/+12h、自定义值+分钟/小时/天、不自动关闭）、结束确认（单条/全部）；无限制链接隐藏延长并显示 No automatic expiry；倒计时每秒更新，到期自动 refetch 移除。
+  - `_settings.settings.external-playback.tsx`：默认时长 Select（5 预设+无限+自定义，自定义 1 分钟–365 天、单位 min/hour/day、Apply），协议 Select（HTTP 推荐、HTTPS 仅可用时）；仅影响新链接；保存用 `updateExternalPlaybackSettings` PUT 全量；query cache 更新。
+  - `features/streams/external-playback-button.tsx` 集成到 `file-preview-dialog.tsx` 的 video/audio 头部：点击 POST 创建/复用链接，成功后自动复制 URL + toast（显示“不自动关闭或可在外部播放中结束”），仅 `system.manageUsers` 可见；`api.ts` 使用 apiFetch + zod schema；`durations.ts` 处理单位/格式化/校验。
+  - 四语言新增 59 条文案（含错误提示）。
+- 测试：
+  - `internal/streamlinks/store_test.go`：短码字符/长度/稳定/复用、持久化重载、延长、unlimited、撤销、过期、RevokeAll、设置归一化。
+  - `internal/app/external_playback_test.go`：Range 表、206/HEAD/416/Content-Range/Content-Type/Cache-Control、撤销后 404、过期后 404、未知短码 404、活动流取消。
+  - 全量 `go build ./...`、`go vet ./internal/... ./cmd/...`、`go test -count=1 -short ./...` exit 0；UI tsc/vite build exit 0（165 precompressed assets）。
+  - `ui/e2e/external-playback.spec.ts` Chromium+mobile：4 passed、2 skipped；桌面覆盖侧栏顺序、复制、二维码、+30m 延长、结束单条、全部结束、设置预设/自定义 2 days/HTTPS、视频预览创建并自动复制；mobile 设置项通过，桌面专属跳过。
+  - 真实二进制临时 smoke（端口 18821，临时数据目录）：`GET /s/doesnotexist` 404、未登录 `GET /api/external-playback/settings` 401、应用启动正常；清理完成。
+- 已知边界/未验证：
+  - 内置浏览器播放器未改；之前讨论的“内置字幕/音轨选择”未实现。外部播放用于 VLC/MPV/手机播放器处理编解码、多音轨、字幕。
+  - `/s/` 是 bearer 能力链接，有效期内任何能访问它的客户端可读该文件；短码固定，关闭期间 404，重新开启复用同码。
+  - 局域网关闭时 HTTP 地址为 loopback，只能本机播放器用；LAN IP 变化后旧地址失效。HTTPS 需目标播放器信任本机 CA。
+  - 真实 VLC/MPV/手机播放器取流、真实到期断流尚未用户验证。
+- 发布：commit `618b1f4`，ci #28（53159364845）success、release #23（53159368085）success；资产 Teldrive-Setup-3.5.0.exe 20747KB、teldrive-2-win64.zip 26911KB、SHA256SUMS。
