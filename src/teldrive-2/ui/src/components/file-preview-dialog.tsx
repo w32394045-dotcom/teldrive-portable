@@ -2,6 +2,7 @@ import { Button, cn, Modal, Spinner } from "@heroui/react";
 import { lazy, Suspense, useEffect, useRef, useState } from "react";
 import type { FileEntry } from "@/api/types";
 import { fileContentUrl, startFileDownload } from "@/features/files/download";
+import { ExternalPlaybackButton } from "@/features/streams/external-playback-button";
 import { previewMedia, supportsCodePreview } from "@/features/files/preview-support";
 import { readerKind } from "@/features/files/reader-support";
 type ViewerKind = "image" | "video" | "audio" | "pdf" | "ebook" | "text";
@@ -135,6 +136,9 @@ export function FilePreviewDialog({
                 {formatLabel(kind)} · {formatBytes(file.size || 0)}
               </p>
             </div>
+            {kind === "video" || kind === "audio" ? (
+              <ExternalPlaybackButton fileId={file.id} />
+            ) : null}
             <Button
               variant={isReader ? "ghost" : "secondary"}
               size="sm"

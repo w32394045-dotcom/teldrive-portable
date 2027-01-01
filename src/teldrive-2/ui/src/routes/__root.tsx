@@ -34,6 +34,7 @@ import TasksIcon from "~icons/gravity-ui/list-ul";
 import SearchIcon from "~icons/gravity-ui/magnifier";
 import MoonIcon from "~icons/gravity-ui/moon";
 import SunIcon from "~icons/gravity-ui/sun";
+import PlayIcon from "~icons/gravity-ui/play";
 import { $api } from "../api/client";
 import { isDeviceNotApproved, isUnauthorized, userMessage } from "../api/errors";
 import { clearApiKey, isLocalOrigin } from "../auth/api-key";
@@ -48,6 +49,12 @@ const mainNav = [
   { label: "Files", icon: GridIcon, path: "/files" },
   { label: "Shared", icon: FolderIcon, path: "/shared" },
   { label: "Shared with me", icon: FolderIcon, path: "/shared-with-me" },
+  {
+    label: "External playback",
+    icon: PlayIcon,
+    path: "/external-playback",
+    capability: "system.manageUsers",
+  },
   { label: "Storage", icon: StorageIcon, path: "/storage" },
   { label: "Tasks", icon: TasksIcon, path: "/tasks", capability: "system.manageJobs" },
   { label: "Trash", icon: GridIcon, path: "/trash" },

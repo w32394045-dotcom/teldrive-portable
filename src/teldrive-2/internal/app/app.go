@@ -345,6 +345,7 @@ func New(ctx context.Context, cfg config.Config, dependencies Dependencies) (*Ap
 		desktopHandler: desktopHandler,
 		desktop:        dependencies.Desktop != nil,
 		httpAddress:    cfg.HTTP.Address,
+		dataDir:        datadir.Dir(),
 		logger:         dependencies.Logger,
 	})
 	if err != nil {

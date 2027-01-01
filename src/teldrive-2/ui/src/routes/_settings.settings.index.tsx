@@ -63,7 +63,7 @@ function AccountSettings() {
 
   return (
     <div className="space-y-6">
-      <nav aria-label={t("More places")} className="grid grid-cols-3 gap-2 lg:hidden">
+      <nav aria-label={t("More places")} className="grid grid-cols-2 gap-2 sm:grid-cols-4 lg:hidden">
         <Link
           to="/storage"
           className="rounded-2xl border border-border bg-surface px-3 py-3 text-center text-sm font-medium"
@@ -83,6 +83,14 @@ function AccountSettings() {
         >
           {t("Shared with me")}
         </Link>
+        {user.data.capabilities.includes("system.manageUsers") ? (
+          <Link
+            to="/external-playback"
+            className="rounded-2xl border border-border bg-surface px-3 py-3 text-center text-sm font-medium"
+          >
+            {t("External playback")}
+          </Link>
+        ) : null}
       </nav>
       <SettingsPageHeader
         title={t("Account")}

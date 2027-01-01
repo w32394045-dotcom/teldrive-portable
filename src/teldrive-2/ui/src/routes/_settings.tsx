@@ -14,6 +14,7 @@ import StorageIcon from "~icons/gravity-ui/database";
 import UploadIcon from "~icons/gravity-ui/arrow-up-from-line";
 import CloseIcon from "~icons/gravity-ui/xmark";
 import ClockIcon from "~icons/gravity-ui/clock";
+import PlayIcon from "~icons/gravity-ui/play";
 import { currentUserQueryOptions } from "@/auth/queries";
 import { t } from "@/i18n";
 
@@ -64,6 +65,12 @@ const SETTINGS_GROUPS = [
         label: "Local network",
         path: "/settings/lan",
         icon: PlugIcon,
+        capability: "system.manageUsers",
+      },
+      {
+        label: "External playback",
+        path: "/settings/external-playback",
+        icon: PlayIcon,
         capability: "system.manageUsers",
       },
     ],

@@ -21,4 +21,6 @@ export const queryKeys = {
   desktopSettings: ["desktop-settings"] as const,
   autostart: ["system-autostart"] as const,
   webdavMount: ["system-webdav-mount"] as const,
+  externalPlaybackSettings: ["external-playback-settings"] as const,
+  externalPlaybackLinks: ["external-playback-links"] as const,
 };
