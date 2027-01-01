@@ -126,6 +126,10 @@ type statusResponse struct {
 	// NetworkURL is where another device on the same network opens it. Empty
 	// when no address on this machine could carry it.
 	NetworkURL string `json:"networkUrl,omitempty"`
+	// PWAURL is the trusted HTTPS origin for installing the PWA on a phone.
+	// Empty when the LAN HTTPS listener is not running or no physical address
+	// is available.
+	PWAURL string `json:"pwaUrl,omitempty"`
 	// NetworkEnabled is the recorded choice, and BoundToNetwork says whether
 	// this process already listens for it: the two differ until a restart.
 	NetworkEnabled bool `json:"networkEnabled"`
@@ -148,6 +152,7 @@ func (h *systemHandler) serveStatus(w http.ResponseWriter, r *http.Request) {
 		Address:        address,
 		URL:            siteURL(address),
 		NetworkURL:     networkURLFor(address, interfaceIPv4s()),
+		PWAURL:         lanPWAURL(h.lan),
 		BoundToNetwork: boundToNetwork(address),
 		Desktop:        h.desktop,
 	}

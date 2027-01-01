@@ -134,6 +134,9 @@ type fileFormat struct {
 	// NetworkAllowed records whether the drive is meant to be reachable from the
 	// network at all, so the next start knows what to bind.
 	NetworkAllowed bool `json:"networkAllowed,omitempty"`
+	// HTTPSPort is the LAN HTTPS listener chosen for this process. It stays
+	// stable across restarts so an installed PWA keeps its origin.
+	HTTPSPort int `json:"httpsPort,omitempty"`
 }
 
 // Store owns the registry. It is read on every request that arrives from the
@@ -148,8 +151,10 @@ type Store struct {
 	// owner is whose session approved devices borrow, and allowed is whether the
 	// drive is meant to be reachable from the network. Both live in the same
 	// file as the devices so a restart remembers the whole arrangement.
-	owner   int64
-	allowed bool
+	owner        int64
+	allowed      bool
+	httpsPort    int
+	httpsRunning bool
 }
 
 func NewStore(path string, logger *slog.Logger) *Store {
@@ -185,6 +190,7 @@ func (s *Store) Load() error {
 	s.devices = parsed.Devices
 	s.owner = parsed.OwnerUserID
 	s.allowed = parsed.NetworkAllowed
+	s.httpsPort = parsed.HTTPSPort
 	s.mu.Unlock()
 	return nil
 }
@@ -222,6 +228,50 @@ func (s *Store) SetNetworkEnabled(enabled bool) error {
 	devices := append([]Device(nil), s.devices...)
 	s.mu.Unlock()
 	return s.write(devices)
+}
+
+// HTTPSPort is the persisted port of the LAN HTTPS listener, or zero when no
+// HTTPS listener has ever been started.
+func (s *Store) HTTPSPort() int {
+	if s == nil {
+		return 0
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.httpsPort
+}
+
+// SetHTTPSPort persists the chosen HTTPS port so the PWA origin survives a
+// restart.
+func (s *Store) SetHTTPSPort(port int) error {
+	if s == nil {
+		return errors.New("lanaccess: store is not configured")
+	}
+	s.mu.Lock()
+	s.httpsPort = port
+	devices := append([]Device(nil), s.devices...)
+	s.mu.Unlock()
+	return s.write(devices)
+}
+
+// HTTPSRunning reports whether the HTTPS listener is live in this process. It
+// is runtime state, not persisted: a failed listener must not advertise a URL.
+func (s *Store) HTTPSRunning() bool {
+	if s == nil {
+		return false
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.httpsRunning
+}
+
+func (s *Store) SetHTTPSRunning(running bool) {
+	if s == nil {
+		return
+	}
+	s.mu.Lock()
+	s.httpsRunning = running
+	s.mu.Unlock()
 }
 
 // Path is the registry file, for diagnostics.
@@ -554,6 +604,7 @@ func (s *Store) write(devices []Device) error {
 		Devices:        devices,
 		OwnerUserID:    s.owner,
 		NetworkAllowed: s.allowed,
+		HTTPSPort:      s.httpsPort,
 	}, "", " ")
 	if err != nil {
 		return fmt.Errorf("lanaccess: encode registry: %w", err)

@@ -1080,5 +1080,15 @@
  "Linux computer": "Linux パソコン",
  "A device on this network": "このネットワークのデバイス",
  "Remove this device's access": "このデバイスのアクセス権を削除",
- "Local network": "ローカルネットワーク"
+ "Local network": "ローカルネットワーク",
+ "Step 1 · first time only": "ステップ 1 · 初回のみ",
+ "Step 2 · install the app": "ステップ 2 · アプリをインストール",
+ "Scan to install the local certificate": "ローカル証明書をインストールするためにスキャン",
+ "Install the local certificate first": "先にローカル証明書をインストール",
+ "Only the first time on a phone. The setup page has Android and iPhone instructions and then opens the HTTPS app.": "スマートフォンで初めて使うときだけ必要です。セットアップページに Android と iPhone の手順があり、完了後に HTTPS の Teldrive が開きます。",
+ "Open the phone setup page": "スマートフォンのセットアップページを開く",
+ "Scan to install the Teldrive app": "Teldrive アプリをインストールするためにスキャン",
+ "Scan to install Teldrive": "Teldrive をインストールするためにスキャン",
+ "Opens the trusted HTTPS address for the installable app. Approve the device once on the computer, then install it from the browser menu or the account page.": "インストール可能なアプリ用の信頼された HTTPS アドレスを開きます。コンピューターでこのデバイスを一度承認し、ブラウザーのメニューまたはアカウントページからインストールします。",
+ "HTTPS is not running yet. Restart Teldrive after enabling LAN access to install the PWA.": "HTTPS はまだ実行されていません。LAN アクセスを有効にした後に Teldrive を再起動して PWA をインストールしてください。"
 }

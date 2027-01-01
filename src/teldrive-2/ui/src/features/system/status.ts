@@ -18,6 +18,7 @@ const statusSchema = z.object({
   address: z.string(),
   url: z.string(),
   networkUrl: z.string().optional(),
+  pwaUrl: z.string().optional(),
   networkEnabled: z.boolean(),
   boundToNetwork: z.boolean(),
   pendingDevices: z.number(),

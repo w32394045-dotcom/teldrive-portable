@@ -1080,5 +1080,15 @@
  "Linux computer": "Linux 電腦",
  "A device on this network": "這個網路上的裝置",
  "Remove this device's access": "取消這台裝置的存取權限",
- "Local network": "區域網路"
+ "Local network": "區域網路",
+ "Step 1 · first time only": "第一步 · 僅首次",
+ "Step 2 · install the app": "第二步 · 安裝應用程式",
+ "Scan to install the local certificate": "掃描安裝本機憑證",
+ "Install the local certificate first": "先安裝本機憑證",
+ "Only the first time on a phone. The setup page has Android and iPhone instructions and then opens the HTTPS app.": "只需在手機首次使用時操作。安裝頁包含 Android 和 iPhone 的步驟，完成後會開啟 HTTPS 版 Teldrive。",
+ "Open the phone setup page": "開啟手機安裝引導頁",
+ "Scan to install the Teldrive app": "掃描安裝 Teldrive 應用程式",
+ "Scan to install Teldrive": "掃描安裝 Teldrive",
+ "Opens the trusted HTTPS address for the installable app. Approve the device once on the computer, then install it from the browser menu or the account page.": "開啟受信任的 HTTPS 位址以使用可安裝應用程式。在電腦端核准這台裝置一次，然後從瀏覽器選單或帳戶頁安裝。",
+ "HTTPS is not running yet. Restart Teldrive after enabling LAN access to install the PWA.": "HTTPS 尚未執行。開啟區域網路存取後請重新啟動 Teldrive 以安裝 PWA。"
 }

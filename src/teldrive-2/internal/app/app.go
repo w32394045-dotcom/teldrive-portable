@@ -66,6 +66,7 @@ type App struct {
 	config            config.Config
 	pool              *tddb.Pool
 	http              *http.Server
+	lanHTTPS          *lanHTTPS
 	jobs              *jobs.Runtime
 	events            *userevents.Service
 	telegramDownloads *telegramstore.DownloadClientPool
@@ -306,6 +307,7 @@ func New(ctx context.Context, cfg config.Config, dependencies Dependencies) (*Ap
 		// Whether this process is actually listening for the network, so a
 		// change on the page can say honestly that it needs a restart.
 		boundToNetwork: boundToNetwork(cfg.HTTP.Address),
+		dataDir:        datadir.Dir(),
 	})
 	if err != nil {
 		return nil, fmt.Errorf("configure local-network access: %w", err)
@@ -368,6 +370,7 @@ func New(ctx context.Context, cfg config.Config, dependencies Dependencies) (*Ap
 		telegramDownloads: telegram.downloadClients,
 		globalCache:       globalCache,
 		logger:            logger,
+		lanHTTPS:          newLANHTTPS(lanStore, datadir.Dir(), logger),
 		http: &http.Server{
 			Addr:              cfg.HTTP.Address,
 			Handler:           rootHandler,
@@ -557,6 +560,15 @@ func (a *App) Serve(ctx context.Context, listener net.Listener) error {
 			a.reconnectMount(reconnectCtx)
 		}()
 	}
+	if a.lanHTTPS != nil {
+		if err := a.lanHTTPS.Start(ctx, a.http.Handler, a.config.HTTP.Address); err != nil {
+			startupLogger := a.logger
+			if startupLogger == nil {
+				startupLogger = slog.Default()
+			}
+			startupLogger.Warn("lan.https_unavailable", "error", err)
+		}
+	}
 	a.http.BaseContext = func(net.Listener) context.Context { return ctx }
 	serveErrors := make(chan error, 1)
 	go func() {
@@ -598,6 +610,9 @@ func (a *App) Shutdown(ctx context.Context) error {
 	var result error
 	if a.events != nil {
 		result = errors.Join(result, a.events.Close(ctx))
+	}
+	if a.lanHTTPS != nil {
+		result = errors.Join(result, a.lanHTTPS.Shutdown(ctx))
 	}
 	if a.http != nil {
 		result = errors.Join(result, a.http.Shutdown(ctx))

@@ -31,11 +31,13 @@ function LanSettings() {
   const where = useQuery(systemStatusQueryOptions());
 
   const networkUrl = where.data?.networkUrl ?? "";
+  const pwaUrl = where.data?.pwaUrl ?? "";
+  const setupUrl = networkUrl ? `${networkUrl}api/lan/setup` : "";
   const listening = where.data?.boundToNetwork ?? false;
 
-  const copyAddress = async () => {
+  const copyValue = async (value: string) => {
     try {
-      await copyText(networkUrl);
+      await copyText(value);
       toast.success(t("Address copied"));
     } catch {
       // An insecure context or a denied permission; the address is still on
@@ -147,7 +149,68 @@ function LanSettings() {
           "Type this address on the other device. It works only while this computer is running.",
         )}
       >
-        {enabled && networkUrl ? (
+        {enabled && networkUrl && pwaUrl ? (
+          <div className="grid gap-6 border-b border-border px-5 py-6 md:grid-cols-2 md:divide-x md:divide-border">
+            <div className="flex flex-col items-center text-center md:pr-6">
+              <Chip variant="tertiary" className="mb-3">
+                {t("Step 1 · first time only")}
+              </Chip>
+              <div className="rounded-2xl bg-white p-3 shadow-lg shadow-black/10 ring-1 ring-black/5">
+                <QRCodeSVG
+                  value={setupUrl}
+                  size={164}
+                  level="M"
+                  bgColor="#ffffff"
+                  fgColor="#0f172a"
+                  title={t("Scan to install the local certificate")}
+                />
+              </div>
+              <p className="mt-3 text-sm font-semibold">{t("Install the local certificate first")}</p>
+              <Typography.Paragraph className="mt-1 max-w-xs text-xs leading-relaxed text-muted">
+                {t(
+                  "Only the first time on a phone. The setup page has Android and iPhone instructions and then opens the HTTPS app.",
+                )}
+              </Typography.Paragraph>
+              <a
+                href={setupUrl}
+                target="_blank"
+                rel="noreferrer"
+                className="mt-3 text-xs font-medium text-accent underline underline-offset-4"
+              >
+                {t("Open the phone setup page")}
+              </a>
+            </div>
+            <div className="flex flex-col items-center text-center md:pl-6">
+              <Chip color="success" variant="tertiary" className="mb-3">
+                {t("Step 2 · install the app")}
+              </Chip>
+              <div className="rounded-2xl bg-white p-3 shadow-lg shadow-black/10 ring-1 ring-black/5">
+                <QRCodeSVG
+                  value={pwaUrl}
+                  size={164}
+                  level="M"
+                  bgColor="#ffffff"
+                  fgColor="#0f172a"
+                  title={t("Scan to install the Teldrive app")}
+                />
+              </div>
+              <p className="mt-3 text-sm font-semibold">{t("Scan to install Teldrive")}</p>
+              <Typography.Paragraph className="mt-1 max-w-xs text-xs leading-relaxed text-muted">
+                {t(
+                  "Opens the trusted HTTPS address for the installable app. Approve the device once on the computer, then install it from the browser menu or the account page.",
+                )}
+              </Typography.Paragraph>
+              <div className="mt-3 flex max-w-full flex-wrap items-center justify-center gap-2">
+                <code className="min-w-0 break-all rounded-lg bg-default/20 px-2.5 py-1.5 text-xs">
+                  {pwaUrl}
+                </code>
+                <Button size="sm" variant="tertiary" onPress={() => void copyValue(pwaUrl)}>
+                  {t("Copy")}
+                </Button>
+              </div>
+            </div>
+          </div>
+        ) : enabled && networkUrl ? (
           <div className="grid gap-5 border-b border-border px-5 py-6 md:grid-cols-[auto_minmax(0,1fr)] md:items-center">
             <div className="mx-auto rounded-2xl bg-white p-3 shadow-lg shadow-black/10 ring-1 ring-black/5">
               <QRCodeSVG
@@ -170,7 +233,7 @@ function LanSettings() {
                 <code className="min-w-0 break-all rounded-lg bg-default/20 px-2.5 py-1.5 text-xs">
                   {networkUrl}
                 </code>
-                <Button size="sm" variant="tertiary" onPress={() => void copyAddress()}>
+                <Button size="sm" variant="tertiary" onPress={() => void copyValue(networkUrl)}>
                   {t("Copy")}
                 </Button>
                 {listening ? (
@@ -187,6 +250,13 @@ function LanSettings() {
                 <Typography.Paragraph className="mt-3 text-xs leading-relaxed text-warning">
                   {t(
                     "Saved. Restart Teldrive once before scanning so the address above starts listening on this network.",
+                  )}
+                </Typography.Paragraph>
+              ) : null}
+              {listening && !pwaUrl ? (
+                <Typography.Paragraph className="mt-3 text-xs leading-relaxed text-warning">
+                  {t(
+                    "HTTPS is not running yet. Restart Teldrive after enabling LAN access to install the PWA.",
                   )}
                 </Typography.Paragraph>
               ) : null}

@@ -3,10 +3,14 @@ package app
 import (
 	"encoding/json"
 	"errors"
+	"fmt"
+	"html"
 	"io"
 	"log/slog"
 	"net"
 	"net/http"
+	"os"
+	"path/filepath"
 	"strings"
 	"time"
 
@@ -34,6 +38,13 @@ const (
 	// credential is revoked server-side and the HttpOnly cookie is cleared, so
 	// "log out" on a phone is the same act as revoking it from the computer.
 	lanLeavePath = "/api/lan/leave"
+	// lanCAPath serves the private CA certificate a phone installs once before
+	// opening the trusted HTTPS origin used by the installable PWA.
+	lanCAPath = "/api/lan/ca.crt"
+	// lanSetupPath is a small mobile-friendly first-run page: download/install
+	// the CA, then open HTTPS. It is served over HTTP because the trust does not
+	// exist yet.
+	lanSetupPath = "/api/lan/setup"
 	// lanPathPrefix is what the dispatcher matches; the handler then routes
 	// internally, because these paths carry an id and cannot be exact literals.
 	lanPathPrefix = "/api/lan/"
@@ -46,6 +57,7 @@ type lanConfig struct {
 	// boundToNetwork is whether this process is listening for the network, so
 	// the page can say whether a change needs a restart.
 	boundToNetwork bool
+	dataDir        string
 }
 
 // lanHandler serves the local-network access requests.
@@ -61,6 +73,7 @@ type lanHandler struct {
 	// network, which is what makes "restart required" an honest statement rather
 	// than a guess.
 	boundToNetwork bool
+	dataDir        string
 }
 
 func newLANHandler(cfg lanConfig) (*lanHandler, error) {
@@ -75,6 +88,7 @@ func newLANHandler(cfg lanConfig) (*lanHandler, error) {
 		auth:           cfg.authService,
 		logger:         cfg.logger,
 		boundToNetwork: cfg.boundToNetwork,
+		dataDir:        cfg.dataDir,
 	}, nil
 }
 
@@ -88,6 +102,10 @@ func (h *lanHandler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		h.serveNetwork(w, r)
 	case r.URL.Path == lanLeavePath:
 		h.serveLeave(w, r)
+	case r.URL.Path == lanCAPath:
+		h.serveCA(w, r)
+	case r.URL.Path == lanSetupPath:
+		h.serveSetup(w, r)
 	case r.URL.Path == lanDevicesPath:
 		h.serveDevices(w, r)
 	case strings.HasPrefix(r.URL.Path, lanDevicePrefix):
@@ -95,6 +113,65 @@ func (h *lanHandler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	default:
 		writeJSONMessage(w, http.StatusNotFound, "not_found", "Unknown local-network endpoint.")
 	}
+}
+
+func (h *lanHandler) serveCA(w http.ResponseWriter, r *http.Request) {
+	if r.Method != http.MethodGet && r.Method != http.MethodHead {
+		w.Header().Set("Allow", "GET, HEAD")
+		writeJSONMessage(w, http.StatusMethodNotAllowed, "method_not_allowed", "Use GET.")
+		return
+	}
+	content, err := os.ReadFile(filepath.Join(h.dataDir, "tls", "ca.crt"))
+	if err != nil {
+		writeJSONMessage(w, http.StatusNotFound, "not_found",
+			"The LAN certificate has not been generated yet. Enable network access and restart Teldrive.")
+		return
+	}
+	w.Header().Set("Content-Type", "application/x-x509-ca-cert")
+	w.Header().Set("Content-Disposition", `attachment; filename="Teldrive-Local-CA.crt"`)
+	w.Header().Set("Cache-Control", "no-store")
+	w.Header().Set("Content-Length", fmt.Sprintf("%d", len(content)))
+	w.WriteHeader(http.StatusOK)
+	if r.Method != http.MethodHead {
+		_, _ = w.Write(content)
+	}
+}
+
+func (h *lanHandler) serveSetup(w http.ResponseWriter, r *http.Request) {
+	if r.Method != http.MethodGet {
+		w.Header().Set("Allow", "GET")
+		writeJSONMessage(w, http.StatusMethodNotAllowed, "method_not_allowed", "Use GET.")
+		return
+	}
+	pwaURL := html.EscapeString(lanPWAURL(h.store))
+	action := `<p class="warn">HTTPS 还没有启动。请确认电脑端已经打开「允许局域网访问」，并且重启过一次 Teldrive。</p>`
+	if pwaURL != "" {
+		action = `<a class="button primary" href="` + pwaURL + `">打开 Teldrive（HTTPS）</a>
+<p class="hint">打开后按页面提示点一次“申请访问”，在电脑端批准即可。之后在浏览器菜单选择“安装应用 / 添加到主屏幕”。</p>`
+	}
+	w.Header().Set("Content-Type", "text/html; charset=utf-8")
+	w.Header().Set("Cache-Control", "no-store")
+	_, _ = io.WriteString(w, `<!doctype html>
+<html lang="zh-CN"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover"><title>Teldrive 手机安装引导</title>
+<style>
+:root{color-scheme:dark}*{box-sizing:border-box}body{margin:0;min-height:100dvh;padding:24px 16px;background:radial-gradient(circle at 50% 10%,#142544,#0b1220 60%);color:#f4f6fb;font-family:system-ui,-apple-system,"Segoe UI","PingFang SC","Microsoft YaHei",sans-serif}
+main{width:min(100%,560px);margin:0 auto;padding:26px 22px;border:1px solid rgba(255,255,255,.1);border-radius:24px;background:rgba(19,27,42,.9);box-shadow:0 24px 60px rgba(0,0,0,.35)}
+h1{font-size:22px;margin:0 0 8px}p{font-size:14px;line-height:1.65;color:#b7c4d8}.step{padding:16px 0;border-top:1px solid rgba(255,255,255,.08)}.step:first-of-type{border-top:0;padding-top:0}
+.num{display:inline-grid;place-items:center;width:24px;height:24px;border-radius:50%;background:#4f7cff;color:white;font-size:13px;font-weight:700;margin-right:8px}
+.button{display:block;text-align:center;margin-top:12px;padding:13px 16px;border-radius:12px;background:rgba(255,255,255,.1);color:#fff;text-decoration:none;font-weight:600}.button.primary{background:#4f7cff}
+.hint{font-size:12px;color:#8fa2bd;margin-top:8px}.warn{padding:12px;border-radius:12px;background:rgba(245,158,11,.12);color:#fbbf24}
+code{background:rgba(255,255,255,.08);padding:2px 6px;border-radius:6px;word-break:break-all}
+</style></head><body><main>
+<h1>在手机上安装 Teldrive</h1>
+<p>只需配置一次。下面的证书由这台电脑生成，只用于在同一个 Wi-Fi 里访问 Teldrive。请只在自己的电脑上使用。</p>
+<div class="step"><p><span class="num">1</span><strong>下载并安装本机证书</strong></p>
+<a class="button" href="/api/lan/ca.crt" download="Teldrive-Local-CA.crt">下载 Teldrive 证书</a>
+<p class="hint"><strong>Android：</strong>下载后打开手机「设置 → 安全 / 隐私 → 加密与凭据 → 安装证书 → CA 证书 → 仍然安装」，选择刚下载的 <code>Teldrive-Local-CA.crt</code>（通常在“下载”里）。不同品牌菜单名称略有不同，可在设置里搜索“证书”。</p>
+<p class="hint"><strong>iPhone / iPad：</strong>下载后打开「设置 → 已下载描述文件 → 安装」，再到「设置 → 通用 → 关于本机 → 证书信任设置」打开对 Teldrive Local CA 的完全信任。</p></div>
+<div class="step"><p><span class="num">2</span><strong>打开 HTTPS 版 Teldrive</strong></p>`+action+`</div>
+<div class="step"><p><span class="num">3</span><strong>安装到主屏幕</strong></p>
+<p class="hint">证书安装完成后，用浏览器打开上面的 HTTPS 地址。在账户页「将 Teldrive 安装为应用」里点安装，或从浏览器菜单选择“安装应用 / 添加到主屏幕”。</p></div>
+</main></body></html>`)
 }
 
 func (h *lanHandler) serveLeave(w http.ResponseWriter, r *http.Request) {

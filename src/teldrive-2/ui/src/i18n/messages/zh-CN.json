@@ -1080,5 +1080,15 @@
  "Linux computer": "Linux 电脑",
  "A device on this network": "这台网络上的设备",
  "Remove this device's access": "取消这台设备的访问权限",
- "Local network": "局域网"
+ "Local network": "局域网",
+ "Step 1 · first time only": "第一步 · 仅首次",
+ "Step 2 · install the app": "第二步 · 安装应用",
+ "Scan to install the local certificate": "扫码安装本机证书",
+ "Install the local certificate first": "先安装本机证书",
+ "Only the first time on a phone. The setup page has Android and iPhone instructions and then opens the HTTPS app.": "只需在手机首次使用时操作。安装页包含 Android 和 iPhone 的步骤，完成后会打开 HTTPS 版 Teldrive。",
+ "Open the phone setup page": "打开手机安装引导页",
+ "Scan to install the Teldrive app": "扫码安装 Teldrive 应用",
+ "Scan to install Teldrive": "扫码安装 Teldrive",
+ "Opens the trusted HTTPS address for the installable app. Approve the device once on the computer, then install it from the browser menu or the account page.": "打开受信任的 HTTPS 地址以使用可安装应用。在电脑端批准这台设备一次，然后从浏览器菜单或账户页安装。",
+ "HTTPS is not running yet. Restart Teldrive after enabling LAN access to install the PWA.": "HTTPS 尚未运行。开启局域网访问后请重启 Teldrive 以安装 PWA。"
 }

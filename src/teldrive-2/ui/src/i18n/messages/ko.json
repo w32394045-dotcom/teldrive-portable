@@ -1080,5 +1080,15 @@
  "Linux computer": "Linux 컴퓨터",
  "A device on this network": "이 네트워크의 기기",
  "Remove this device's access": "이 기기의 액세스 권한 제거",
- "Local network": "로컬 네트워크"
+ "Local network": "로컬 네트워크",
+ "Step 1 · first time only": "1단계 · 최초 1회만",
+ "Step 2 · install the app": "2단계 · 앱 설치",
+ "Scan to install the local certificate": "로컬 인증서를 설치하려면 스캔",
+ "Install the local certificate first": "먼저 로컬 인증서 설치",
+ "Only the first time on a phone. The setup page has Android and iPhone instructions and then opens the HTTPS app.": "휴대폰에서 처음 사용할 때만 필요합니다. 설치 안내 페이지에 Android 및 iPhone 단계가 있으며 완료 후 HTTPS Teldrive가 열립니다.",
+ "Open the phone setup page": "휴대폰 설치 안내 페이지 열기",
+ "Scan to install the Teldrive app": "Teldrive 앱을 설치하려면 스캔",
+ "Scan to install Teldrive": "Teldrive 설치하려면 스캔",
+ "Opens the trusted HTTPS address for the installable app. Approve the device once on the computer, then install it from the browser menu or the account page.": "설치 가능한 앱용 신뢰된 HTTPS 주소를 엽니다. 컴퓨터에서 이 기기를 한 번 승인한 다음 브라우저 메뉴 또는 계정 페이지에서 설치하세요.",
+ "HTTPS is not running yet. Restart Teldrive after enabling LAN access to install the PWA.": "HTTPS가 아직 실행되지 않았습니다. LAN 액세스를 켠 뒤 Teldrive를 다시 시작하여 PWA를 설치하세요."
 }
