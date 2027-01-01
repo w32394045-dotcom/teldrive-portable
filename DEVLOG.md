@@ -6,7 +6,7 @@
 | --- | --- |
 | 项目 | Teldrive Portable v3（仓库 `w32394045-dotcom/teldrive-portable`） |
 | 最近更新 | 2027-01-01（Asia/Shanghai） |
-| 最新版本 | v3.4.0，tag `v3.4.0` = `d6b8c55` |
+| 最新版本 | v3.4.1，tag `v3.4.1` = `f5e7e52` |
 | 详细交接 | `.dsh/skills/teldrive-v3-migration/SKILL.md`；长期记忆 `~/.dsh/skills/teldrive-memory/SKILL.md` |
 | 依据 | 用户反馈原话、GitHub Actions 运行结果、Release 资产、本机命令输出、`%LOCALAPPDATA%\Teldrive\logs\teldrive.log` |
 | 标注约定 | **已实测**＝本机实际运行/查询过；**待真机**＝模拟或单测过关但未在真实手机确认；**推断**＝未直接验证 |
@@ -15,6 +15,7 @@
 
 | 版本 | 代码提交 | 关键内容 | CI / Release | 产物 |
 | --- | --- | --- | --- | --- |
+| v3.4.1 | `f5e7e52` | 视频 Range 请求复用热 Telegram 下载客户端，修复打开慢/反复缓冲 | CI #26（53152340642）/ Release #22（53152345307），均 success | Setup 20692 KB、zip 26849 KB、SHA256SUMS |
 | v3.4.0 | `d6b8c55` | 可选随机上传分片大小（用户范围，默认 512–1024 MiB） | CI #24（53150520734）/ Release #21（53150527522），均 success | Setup 20701 KB、zip 26848 KB、SHA256SUMS |
 | v3.3.2 | `302a40e` | 修复 `/storage` 必然 500 | CI #21（53119933524）/ Release #20（53119938742），均 success | Setup 20693 KB、zip 26845 KB、SHA256SUMS |
 | v3.3.1 | `75b777b` | 局域网 HTTPS + 本机 CA 引导，手机可安装 PWA | CI #19（53071833174）/ Release #19（53071837213），均 success | Setup 20698 KB、zip 26843 KB、SHA256SUMS |
@@ -181,7 +182,40 @@
 - 资产：`Teldrive-Setup-3.4.0.exe` 20701 KB、`teldrive-2-win64.zip` 26848 KB、`SHA256SUMS`。
 - 更新方式：托盘退出旧版 → 安装 v3.4.0 → 设置 → 上传 → 需要时开启「随机分片大小」；默认关闭，原有布局/行为不变。真实 Telegram 上传与范围随机效果待用户确认。
 
-## 6. 可复用坑清单
+## 6. v3.4.1 — 视频 Range 请求复用热下载连接（2027-01-01）
+
+### 触发与诊断
+
+- 用户反馈：播放视频无声音、打开加载慢、播放 1 秒卡 1 秒，“声音/缓存问题只在大体积或长时长文件出现”；另提出需要讨论并发访问能力，并澄清指同一个文件无法同时被并发访问。
+- 只读用户数据：`Shang.Chi...DDP5.1.Atmos.H.264-MZABI.mkv` 大小 7,745,246,582 字节（7.2 GiB）、`video/x-matroska`、15 个 512 MiB Telegram 分片、未加密；`Onimai...mp4` 大小 384,139,012 字节、单分片。
+- 声音根因（已实测）：读取本地源文件前 8 MiB，Matroska 音频 `CodecID = A_EAC3`（Dolby Digital Plus / DDP5.1 Atmos）。用 Edge Chromium 原生 `<video>` 直接打开本地文件 5 秒：`canPlayType('audio/mp4; codecs=ec-3')` 为空、`webkitVideoDecodedByteCount` 从 0 → 5,564,502、`webkitAudioDecodedByteCount` 保持 0。视频轨 H.264 可解码，但浏览器没有 E-AC-3 解码器 → 有画面无声音，与文件大小无直接因果，只是与该类长片音轨相关。短 MP4 的单分片/常见 AAC 不是同一问题。**本次不做音频转码**；需要服务端 ffmpeg/转码缓存方案，单列为待讨论决策。
+- 卡顿根因（代码 + 日志证据，待用户实测确认）：用户配置中 `download-client-pool = false`，每个 HTTP Range 请求都会由 `OpenDownloadSession` 启动并认证一套新的 Telegram 客户端（4 条连接）；浏览器拖动/缓冲会发多个 Range 请求。`%LOCALAPPDATA%\Teldrive\logs\teldrive.log` 在 22:14–22:21 记录长片手机/本机多个 206 请求，单个请求耗时常见 2.7–9.6 秒，个别 30–54 秒；短 MP4 也有 3–24 秒请求。长片请求更多，因此更明显。
+- 并发访问：代码中每个 Range 请求有独立的 `Downloader.Open`/`downloadReader`，没有全局或按文件互斥锁；但热连接关闭时每个请求都新建 Telegram 客户端，并发同文件会放大连接/认证成本与限流风险。本次只做连接复用，不新增按文件并发锁，也不改变谁可访问的权限模型。
+
+### 改动
+
+| 文件 | 改动 |
+| --- | --- |
+| `internal/app/telegram_components.go` | `DownloadClientPool` 改为始终创建并注入 `GotdStorage`；复用同一用户已认证下载客户端，仍保留 5 分钟空闲回收及 App 关闭清理 |
+| `internal/config/config.go` | 移除已失效的 `download-client-pool` 配置字段；`download-read-buffers` 与 `download-read-parallel` 保留 |
+| `internal/config/config_test.go` | 新增 `TestLoadAcceptsLegacyDownloadPoolSwitch`：带 `download-client-pool=false` 的旧配置仍能加载，并保留 48/6 的读取调优值 |
+
+### 验证
+
+| 项 | 命令 / 路径 | 结果 | 标注 |
+| --- | --- | --- | --- |
+| 配置兼容 | `go test -count=1 -short ./internal/config/ -run 'TestLoadAcceptsLegacyDownloadPoolSwitch|TestLoadReadsFileAndEnvironment' -v` | PASS | 已实测 |
+| 下载池 | `go test -count=1 -short ./internal/telegramstore/ ./internal/app/` | PASS；池的共享/并发会话/回收/连接数已有测试通过 | 已实测 |
+| 全量 Go | `go build ./...`、`go vet ./internal/... ./cmd/...`、`go test -count=1 -short ./...` | exit 0 | 已实测 |
+| 真实网络大视频流畅度 | 用户安装 v3.4.1 后播放 | 未执行 | 待用户确认 |
+
+### 发布
+
+- commit `f5e7e52` push main + tag `v3.4.1`；CI #26 success、Release #22 success。
+- 资产：`Teldrive-Setup-3.4.1.exe` 20692 KB、`teldrive-2-win64.zip` 26849 KB、`SHA256SUMS`。
+- 更新方式：退出旧版 → 安装 v3.4.1 → 正常打开长视频；旧配置中的 `download-client-pool = false` 会被忽略，无需手动改配置。
+
+## 7. 可复用坑清单
 
 | # | 症状 | 根因 | 修法 | 防复发 |
 | --- | --- | --- | --- | --- |
@@ -190,9 +224,11 @@
 | 3 | 手机装不上 PWA，电脑 localhost 正常 | LAN HTTP 非安全上下文，Chrome 禁用 SW / 安装 | 局域网 HTTPS + 本机 CA 引导页 | `lan_https_test.go` 测 CA、SAN、信任握手、Start |
 | 4 | Windows runner 的 MIME 测试失败 | `.js` 被报成 `application/javascript` 而非 `text/javascript` | 测试同时接受两种标准 MIME；`.webmanifest` 显式设为 `application/manifest+json` | `webui_test.go` |
 
-## 7. 待决 / 遗留
+## 8. 待决 / 遗留
 
 - **待用户确认**：安装 v3.4.0 后真实上传（固定/随机）正常；安装 v3.3.2 后 `/storage` 恢复；手机端 CA 安装后已确认可安装 PWA（用户 2027-01-01 22:xx 反馈“现在可以了”，曾疑为缓存未刷新）。
 - **待真机**：真实手机视频播放与横竖屏方向锁；Android / iPhone 安装本机 CA 的具体系统菜单差异。
 - **已知限制**：局域网开关仍需重启 Teldrive 生效；HTTPS origin 需要重新批准设备一次；IP 变化后 leaf 证书需重启重签。
 - **后续候选**：运行中热切换监听、证书/设备状态的全局通知徽标。
+- **待讨论（视频音频）**：长片 E-AC-3/DDP 音轨需要服务端转码为 AAC/Opus（依赖 ffmpeg 体积/缓存/启动延迟）或明确提示不支持；暂未实现。
+- **待讨论（并发访问）**：确认用户所说“同一个设备无法同时访问一个文件”的具体复现（同一手机/浏览器多标签同时打开、还是手机+电脑同时播放）；是否要加同文件共享分块缓存与 singleflight、连接池客户端数、并发上限与限流策略。

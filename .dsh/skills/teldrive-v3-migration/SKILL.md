@@ -8,9 +8,11 @@ whenToUse: 任何涉及 Teldrive Portable v3 / 去 PostgreSQL / SQLite 迁移 / 
 
 > 用户已明确同意做这次大改，全部功能必须保留。用户对现有 GUI 和 PostgreSQL 极度不满（"越用越恶心"）。
 > 本 skill 是压缩会话后的唯一权威上下文；开工前通读，改完代码同步更新本文件。
-> 面向执行者的可复核工程日志见仓库根 `DEVLOG.md`（v3.3.0–v3.4.0 发布证据、事故根因、验证命令与遗留项）。
+> 面向执行者的可复核工程日志见仓库根 `DEVLOG.md`（v3.3.0–v3.4.1 发布证据、事故根因、验证命令与遗留项）。
 
-## 快速接手（2027-01-01 22:25 最新状态，先读这段）
+## 快速接手（2027-01-01 22:40 最新状态，先读这段）
+
+- **已发布 v3.4.1**：tag `v3.4.1` = main `f5e7e52`。Release：https://github.com/w32394045-dotcom/teldrive-portable/releases/tag/v3.4.1 ，资产 `Teldrive-Setup-3.4.1.exe`（20692KB）、`teldrive-2-win64.zip`（26849KB）、`SHA256SUMS`；ci run #26（53152340642）、release run #22（53152345307）success。**修复长视频打开慢/播放 1 秒卡 1 秒**：视频 Range 请求原先每个都新建并认证 Telegram 下载客户端（用户 `config.toml` 里 `download-client-pool=false`），现改为始终注入 `DownloadClientPool` 复用已认证连接（仍 5 分钟空闲回收、退出清理）；移除失效的 `download-client-pool` 配置字段但兼容旧配置（`TestLoadAcceptsLegacyDownloadPoolSwitch`）；`download-read-buffers/parallel` 保留。**声音问题尚未修复**：实测用户长片是 `video/x-matroska` + `A_EAC3` 音轨，Chromium 原生 `<video>` 的 `canPlayType(ec-3)` 为空、播放 5 秒音频解码字节为 0，属于浏览器缺少 E-AC-3 解码器，不是缓冲导致。服务端转码（ffmpeg）方案待用户讨论后做。并发访问暂未加锁/共享缓存，待用户澄清具体场景。详见 §12.13。
 
 - **已发布 v3.4.0**：tag `v3.4.0` = main `d6b8c55`。Release：https://github.com/w32394045-dotcom/teldrive-portable/releases/tag/v3.4.0 ，资产 `Teldrive-Setup-3.4.0.exe`（约 20.2MB/20701KB）、`teldrive-2-win64.zip`（约 26.2MB/26848KB）、`SHA256SUMS`；ci run #24（53150520734）、release run #21（53150527522）success。**上传新增可选随机分片大小**：默认关闭，关闭时原固定「首选分片大小」UI/请求/行为不变；开启后固定输入框替换为最小/最大范围输入框，默认 512–1024 MiB，允许 64–2000 MiB、16 MiB 对齐、含首尾。浏览器上传每个新会话（每个文件）随机选一次并沿用服务端会话分片；后端直读上传每个展开文件独立用 crypto/rand 随机，选中值写入各自持久化 source job，重试不变。配置保存在 localStorage `teldrive.upload-settings.v2`。Go 单测 + 全量 build/vet/test、UI tsc/build、Playwright 桌面 5 项 + 移动 4 项通过；真实 Telegram 随机分片上传待用户安装确认。详见 §12.12。
 
@@ -465,3 +467,15 @@ whenToUse: 任何涉及 Teldrive Portable v3 / 去 PostgreSQL / SQLite 迁移 / 
   - Playwright Chromium：5 个相关用例通过（原有加密/固定大小/持久化 2 个 + 新开关/范围编辑 1 个 + 浏览器随机请求 1 个 + 后端 picker 转发 1 个）。mobile：4 passed，1 skipped（backend picker 仅在电脑）。
   - 尚未用真实 Telegram 账号执行随机分片上传；待用户安装确认。
 - 发布：commit `d6b8c55`，ci #24（53150520734）、release #21（53150527522）success；资产 Teldrive-Setup-3.4.0.exe 20701KB、teldrive-2-win64.zip 26848KB、SHA256SUMS。
+
+### 12.13 v3.4.1（2027-01-01 22:40）：长视频卡顿修复；E-AC-3 声音问题定位；并发待讨论
+
+- 用户报告：视频播放没有声音、打开加载慢、播放 1 秒卡 1 秒；声音和缓存问题似乎只在大体积/长时长文件出现。另提出需要讨论“无并发多设备访问能力”，并澄清“同一个设备无法同时访问一个文件”。
+- 只读检查：
+  - 用户当前 v3.3.2（PID 13976，17:43 启动）。视频文件 `e8ba8425-fa2c-4032-a0b1-a01ee29dbafb` = `Shang.Chi...DDP5.1.Atmos.H.264-MZABI.mkv`，大小 7,745,246,582 字节，`video/x-matroska`，未加密，15 个 512 MiB 分片；`d46d82cd-0403-43b2-8466-b39ac7f62a0a` = `Onimai...mp4`，384,139,012 字节，单分片。
+  - 读本地源 MKV 前 8 MiB：音频 CodecID `A_EAC3`，视频 `V_MPEG4/ISO/AVC`。用 Edge Chromium 原生 `<video>` 打开本地源播放 5 秒：`canPlayType('audio/mp4; codecs=ec-3')` 为空，`webkitVideoDecodedByteCount` 0→5,564,502，`webkitAudioDecodedByteCount` 保持 0。**无声音是浏览器不支持 E-AC-3/Dolby Digital Plus 音频解码，属于编解码器限制，不是流媒体/分片 bug**；短 MP4 的常见 AAC 音轨正常。要支持必须服务端转码为 AAC/Opus（ffmpeg；涉及体积/缓存/首播延迟/可选安装），尚未实现，待用户讨论。
+  - 日志中长片 Range 请求频发且每个 HTTP 请求单独启动/认证 Telegram 下载客户端：用户 `%LOCALAPPDATA%\Teldrive\config.toml` 的 `[telegram] download-client-pool = false`，`download-read-parallel=4`、`buffers=32`。代码 `Downloader.Open` 每个 Range 创建独立下载会话；关闭客户端池时 `OpenDownloadSession` 为每个请求启动新 gotd client（4 条连接）并认证。日志 22:14–22:21 长片手机/本机 206 请求单次耗时常见 2.7–9.6 秒，个别 30–54 秒；短片 MP4 也有 3–24 秒。
+- 修复（v3.4.1）：`internal/app/telegram_components.go` 不再依赖 `cfg.Telegram.DownloadClientPool`，始终 `NewDownloadClientPool` 并 `WithDownloadClientPool` 注入 storage；同一用户所有 Range 请求共享已认证下载客户端，仍保留空闲回收/退出关闭。`internal/config/config.go` 删除已废弃的 `DownloadClientPool` 字段；`download-read-buffers`/`download-read-parallel` 保留。`config_test.go` 新增 `TestLoadAcceptsLegacyDownloadPoolSwitch` 验证旧配置中的 `download-client-pool=false` 被忽略仍可加载。这是复用优化，不是并发访问功能；没有新增文件锁或共享数据缓存。
+- 并发讨论现状：每个 Range 有独立 `Downloader.Open`/`downloadReader`，无全局或每文件互斥锁；但旧配置关闭连接池时并发同文件会成倍启动 Telegram 客户端，放大延迟和限流风险。用户原句“同一个设备无法同时访问一个文件”可能指同一手机/浏览器同时多次打开同一文件，或手机+电脑同时访问同一文件（后一句与“多设备”字面有歧义），下一步先向用户确认具体复现和期望，再决定是否做共享分块缓存/singleflight、连接池客户端数、并发上限。
+- 验证：`go test -count=1 -short ./internal/config/ -run 'TestLoadAcceptsLegacyDownloadPoolSwitch|TestLoadReadsFileAndEnvironment' -v` PASS；`go build ./...`、`go vet ./internal/... ./cmd/...`、`go test -count=1 -short ./...` exit 0；telegramstore 下载池共享/并发/回收测试通过。真实网络下用户播放长视频流畅度待确认。
+- 发布：commit `f5e7e52`，ci #26（53152340642）、release #22（53152345307）success；资产 Teldrive-Setup-3.4.1.exe 20692KB、teldrive-2-win64.zip 26849KB、SHA256SUMS。
