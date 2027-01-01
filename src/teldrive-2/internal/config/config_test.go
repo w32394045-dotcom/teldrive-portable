@@ -105,3 +105,33 @@ func TestLoadIgnoresLegacyPostgresKeys(t *testing.T) {
 		t.Fatalf("legacy url leaked into path: %q", cfg.Database.Path)
 	}
 }
+
+func TestLoadAcceptsLegacyDownloadPoolSwitch(t *testing.T) {
+	dir := t.TempDir()
+	configPath := filepath.Join(dir, "config.toml")
+	content := strings.Join([]string{
+		"[security]",
+		`signing-key = "0123456789012345678901234567890123456789"`,
+		`data-key = "legacy-data-key"`,
+		"[telegram]",
+		`download-client-pool = false`,
+		`download-read-buffers = 48`,
+		`download-read-parallel = 6`,
+	}, "\n") + "\n"
+	if err := os.WriteFile(configPath, []byte(content), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	flags := pflag.NewFlagSet("teldrive", pflag.ContinueOnError)
+	loader := NewLoader()
+	loader.RegisterFlags(flags)
+	if err := flags.Set("config", configPath); err != nil {
+		t.Fatal(err)
+	}
+	cfg, err := loader.Load(flags)
+	if err != nil {
+		t.Fatalf("a config written with the retired download pool switch must still load: %v", err)
+	}
+	if cfg.Telegram.DownloadReadBuffers != 48 || cfg.Telegram.DownloadReadParallel != 6 {
+		t.Fatalf("download tuning = buffers:%d parallel:%d, want 48/6", cfg.Telegram.DownloadReadBuffers, cfg.Telegram.DownloadReadParallel)
+	}
+}

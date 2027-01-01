@@ -136,17 +136,21 @@ func buildTelegramComponents(cfg config.Config, pool *tddb.Pool, cipher *secureb
 				telegramstore.WithDownloadReadBuffers(cfg.Telegram.DownloadReadBuffers),
 				telegramstore.WithDownloadReadParallel(cfg.Telegram.DownloadReadParallel),
 			}
-			if cfg.Telegram.DownloadClientPool {
-				downloadClients, err = telegramstore.NewDownloadClientPool(uploadRunner, telegramstore.DownloadClientPoolConfig{
-					Clients:      max(1, cfg.Telegram.DownloadBots),
-					ReadBuffers:  cfg.Telegram.DownloadReadBuffers,
-					ReadParallel: cfg.Telegram.DownloadReadParallel,
-				}, globalCache)
-				if err != nil {
-					return telegramComponents{}, fmt.Errorf("create Telegram download client pool: %w", err)
-				}
-				options = append(options, telegramstore.WithDownloadClientPool(downloadClients))
+			// Media players issue a new HTTP Range request for every seek and
+			// buffer refill. Building and authenticating a fresh Telegram client
+			// for each request adds seconds before the first byte and makes large
+			// videos stall. Keep one authenticated download client warm per user
+			// and reuse it between range requests; the pool itself still closes
+			// idle clients and owns shutdown.
+			downloadClients, err = telegramstore.NewDownloadClientPool(uploadRunner, telegramstore.DownloadClientPoolConfig{
+				Clients:      max(1, cfg.Telegram.DownloadBots),
+				ReadBuffers:  cfg.Telegram.DownloadReadBuffers,
+				ReadParallel: cfg.Telegram.DownloadReadParallel,
+			}, globalCache)
+			if err != nil {
+				return telegramComponents{}, fmt.Errorf("create Telegram download client pool: %w", err)
 			}
+			options = append(options, telegramstore.WithDownloadClientPool(downloadClients))
 			storage = telegramstore.NewGotdStorage(uploadRunner, globalCache, options...)
 		}
 		return telegramComponents{
