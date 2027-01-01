@@ -6,7 +6,7 @@
 | --- | --- |
 | 项目 | Teldrive Portable v3（仓库 `w32394045-dotcom/teldrive-portable`） |
 | 最近更新 | 2027-01-01（Asia/Shanghai） |
-| 最新版本 | v3.3.2，tag `v3.3.2` = `302a40e` |
+| 最新版本 | v3.4.0，tag `v3.4.0` = `d6b8c55` |
 | 详细交接 | `.dsh/skills/teldrive-v3-migration/SKILL.md`；长期记忆 `~/.dsh/skills/teldrive-memory/SKILL.md` |
 | 依据 | 用户反馈原话、GitHub Actions 运行结果、Release 资产、本机命令输出、`%LOCALAPPDATA%\Teldrive\logs\teldrive.log` |
 | 标注约定 | **已实测**＝本机实际运行/查询过；**待真机**＝模拟或单测过关但未在真实手机确认；**推断**＝未直接验证 |
@@ -15,6 +15,7 @@
 
 | 版本 | 代码提交 | 关键内容 | CI / Release | 产物 |
 | --- | --- | --- | --- | --- |
+| v3.4.0 | `d6b8c55` | 可选随机上传分片大小（用户范围，默认 512–1024 MiB） | CI #24（53150520734）/ Release #21（53150527522），均 success | Setup 20701 KB、zip 26848 KB、SHA256SUMS |
 | v3.3.2 | `302a40e` | 修复 `/storage` 必然 500 | CI #21（53119933524）/ Release #20（53119938742），均 success | Setup 20693 KB、zip 26845 KB、SHA256SUMS |
 | v3.3.1 | `75b777b` | 局域网 HTTPS + 本机 CA 引导，手机可安装 PWA | CI #19（53071833174）/ Release #19（53071837213），均 success | Setup 20698 KB、zip 26843 KB、SHA256SUMS |
 | v3.3.0 | `788c3cd`（tag/main 随后 `3323acc`） | 局域网直达客户端、扫码、移动端外壳、PWA、视频横竖屏 | CI #17（52983193203）/ Release #18（52983154702），均 success | Setup 20661 KB、zip 26796 KB、SHA256SUMS |
@@ -130,7 +131,57 @@
 - 资产：`Teldrive-Setup-3.3.2.exe` 20693 KB、`teldrive-2-win64.zip` 26845 KB、`SHA256SUMS`。
 - 更新方式：托盘退出旧版 → 安装 v3.3.2 → 正常启动 → 重新打开“存储”。无需清缓存、重新登录或重新批准设备。
 
-## 5. 可复用坑清单
+## 5. v3.4.0 — 上传可选随机分片大小（2027-01-01）
+
+### 触发
+
+- 用户原话：“去在上传增加随机分片大小（可以选择开启如果关闭则跟现在一样包括UI）”。
+- 需求澄清：“但是随机就是用户指定的范围默认为512-1G”。
+
+### 设计
+
+- 新设置默认关闭。关闭时保留现有固定「首选分片大小」输入框与全部原有上传行为；开启后固定输入框替换为最小/最大范围输入框，默认 512–1024 MiB。
+- 范围允许 64–2000 MiB，按 16 MiB 步进对齐，包含首尾；设置和原有上传设置一起保存在当前浏览器的 `teldrive.upload-settings.v2` 中。
+- 浏览器上传：新建上传会话时选一次随机大小；服务端把 `partSize` 写入会话，恢复/重试仍使用原值，不会中途换分片重新切文件。
+- 后端直读上传：桌面选择框确认后，批次任务按文件展开；每个文件独立用 `crypto/rand` 从范围取对齐值，并写入各自的持久化 `UploadSourceArgs.ChunkSize`。重试沿用该值。
+- 未启用随机的旧任务、API 调用、WebDAV 与备份上传不受影响；本次不改 Telegram 登录、上传分片协议或数据库 schema。
+
+### 改动
+
+| 文件 | 改动 |
+| --- | --- |
+| `ui/src/features/uploads/store.ts` | `UploadSettings` 增加 `randomPartSize`、`randomMinPartSize`、`randomMaxPartSize`；读取/保存时归一化范围；新增 `partSizeForUpload` 供浏览器新会话使用 |
+| `ui/src/routes/_settings.settings.uploads.tsx` | 增加随机开关；关闭时保持原「首选分片大小」行；开启时显示默认 512–1024 MiB 的最小/最大输入框并自动保持 min ≤ max |
+| `ui/src/features/uploads/backend.ts`、`file-manager.tsx` | 后端直读请求携带 `randomPartSize`、`minPartSize`、`maxPartSize`；随机模式以一个合法的最小值填充旧 fallback 字段 |
+| `internal/app/upload_api.go` | `/api/desktop/upload/pick` 接收并校验范围（默认 512–1024 MiB、允许 64–2000 MiB、min ≤ max），传入 `jobs.UploadBatchArgs` |
+| `internal/jobs/upload_source.go` | `UploadBatchWorker` 对每个展开文件独立随机选择对齐分片；固定路径保持原 `normalizeUploadChunkSize`；选中值直接写入 source job |
+| `ui/src/i18n/messages/{zh-CN,zh-TW,ja,ko}.json` | 新增随机开关、范围与输入框文案翻译 |
+| 测试 | Go：`upload_source_test.go`、`upload_api_test.go`；Playwright：`file-manager.spec.ts` 新增三类用例 |
+
+### 验证
+
+| 项 | 命令 / 路径 | 结果 | 标注 |
+| --- | --- | --- | --- |
+| 随机后端行为 | `go test -count=1 -short ./internal/jobs/ ./internal/app/ -run ...` | 范围归一化、默认 512–1024 MiB、200 次抽样范围与 16 MiB 对齐、每文件独立选值调用、API 默认与非法范围校验全部 PASS | 已实测 |
+| 全量 Go | `go build ./...`、`go vet ./internal/... ./cmd/...`、`go test -count=1 -short ./...` | exit 0；app、desktop、jobs、uploads 等包通过 | 已实测 |
+| UI 构建 | `tsc --noEmit -p tsconfig.json`、`vite build` | exit 0；生产构建成功（161 precompressed assets） | 已实测 |
+| 桌面视口 E2E | Playwright `e2e/file-manager.spec.ts --project=chromium --grep "upload settings\|random upload settings\|backend upload picker"` | 5 项通过：旧固定设置行为、默认关闭、范围编辑/自动约束/持久化、浏览器上传请求取值、后端直读请求携带范围 | 已实测 |
+| 移动视口 E2E | 同上 `--project=mobile` | 4 项通过、1 项跳过（native backend picker 仅在本地电脑测） | 已实测 |
+| 真实 Telegram 随机分片上传 | 安装 v3.4.0 后用户上传 | 未执行 | 待用户确认 |
+
+### 订正与坑
+
+- 范围输入初版 E2E 预期输入 600 后仍为 600；按现有统一“四舍五入到最近 16 MiB”规则实际为 608。修正测试预期，不改变用户输入归一化规则。
+- 浏览器/后端两路都要接入，否则默认“后端直读上传”不会生效；后端按文件而非按批次取随机值，并用 jobs 的持久化参数锁定重试行为。
+- 曾尝试用临时 Playwright 截图测试误带入整份 spec 的测试注册导致跑全套，已终止并删除临时文件；未提交测试产物。
+
+### 发布
+
+- commit `d6b8c55` push main + tag `v3.4.0`；CI #24 success、Release #21 success。
+- 资产：`Teldrive-Setup-3.4.0.exe` 20701 KB、`teldrive-2-win64.zip` 26848 KB、`SHA256SUMS`。
+- 更新方式：托盘退出旧版 → 安装 v3.4.0 → 设置 → 上传 → 需要时开启「随机分片大小」；默认关闭，原有布局/行为不变。真实 Telegram 上传与范围随机效果待用户确认。
+
+## 6. 可复用坑清单
 
 | # | 症状 | 根因 | 修法 | 防复发 |
 | --- | --- | --- | --- | --- |
@@ -139,9 +190,9 @@
 | 3 | 手机装不上 PWA，电脑 localhost 正常 | LAN HTTP 非安全上下文，Chrome 禁用 SW / 安装 | 局域网 HTTPS + 本机 CA 引导页 | `lan_https_test.go` 测 CA、SAN、信任握手、Start |
 | 4 | Windows runner 的 MIME 测试失败 | `.js` 被报成 `application/javascript` 而非 `text/javascript` | 测试同时接受两种标准 MIME；`.webmanifest` 显式设为 `application/manifest+json` | `webui_test.go` |
 
-## 6. 待决 / 遗留
+## 7. 待决 / 遗留
 
-- **待用户确认**：安装 v3.3.2 后 `/storage` 恢复；安装 v3.3.1+ 后真机完成 CA 安装、HTTPS 设备批准、Chrome 安装 PWA。
+- **待用户确认**：安装 v3.4.0 后真实上传（固定/随机）正常；安装 v3.3.2 后 `/storage` 恢复；手机端 CA 安装后已确认可安装 PWA（用户 2027-01-01 22:xx 反馈“现在可以了”，曾疑为缓存未刷新）。
 - **待真机**：真实手机视频播放与横竖屏方向锁；Android / iPhone 安装本机 CA 的具体系统菜单差异。
 - **已知限制**：局域网开关仍需重启 Teldrive 生效；HTTPS origin 需要重新批准设备一次；IP 变化后 leaf 证书需重启重签。
 - **后续候选**：运行中热切换监听、证书/设备状态的全局通知徽标。

@@ -8,9 +8,11 @@ whenToUse: 任何涉及 Teldrive Portable v3 / 去 PostgreSQL / SQLite 迁移 / 
 
 > 用户已明确同意做这次大改，全部功能必须保留。用户对现有 GUI 和 PostgreSQL 极度不满（"越用越恶心"）。
 > 本 skill 是压缩会话后的唯一权威上下文；开工前通读，改完代码同步更新本文件。
-> 面向执行者的可复核工程日志见仓库根 `DEVLOG.md`（v3.3.0–v3.3.2 发布证据、事故根因、验证命令与遗留项）。
+> 面向执行者的可复核工程日志见仓库根 `DEVLOG.md`（v3.3.0–v3.4.0 发布证据、事故根因、验证命令与遗留项）。
 
-## 快速接手（2027-01-01 17:40 最新状态，先读这段）
+## 快速接手（2027-01-01 22:25 最新状态，先读这段）
+
+- **已发布 v3.4.0**：tag `v3.4.0` = main `d6b8c55`。Release：https://github.com/w32394045-dotcom/teldrive-portable/releases/tag/v3.4.0 ，资产 `Teldrive-Setup-3.4.0.exe`（约 20.2MB/20701KB）、`teldrive-2-win64.zip`（约 26.2MB/26848KB）、`SHA256SUMS`；ci run #24（53150520734）、release run #21（53150527522）success。**上传新增可选随机分片大小**：默认关闭，关闭时原固定「首选分片大小」UI/请求/行为不变；开启后固定输入框替换为最小/最大范围输入框，默认 512–1024 MiB，允许 64–2000 MiB、16 MiB 对齐、含首尾。浏览器上传每个新会话（每个文件）随机选一次并沿用服务端会话分片；后端直读上传每个展开文件独立用 crypto/rand 随机，选中值写入各自持久化 source job，重试不变。配置保存在 localStorage `teldrive.upload-settings.v2`。Go 单测 + 全量 build/vet/test、UI tsc/build、Playwright 桌面 5 项 + 移动 4 项通过；真实 Telegram 随机分片上传待用户安装确认。详见 §12.12。
 
 - **已发布 v3.3.2**：tag `v3.3.2` = main `302a40e`。Release：https://github.com/w32394045-dotcom/teldrive-portable/releases/tag/v3.3.2 ，资产 `Teldrive-Setup-3.3.2.exe`（约 20.2MB/20693KB）、`teldrive-2-win64.zip`（约 26.2MB/26845KB）、`SHA256SUMS`；ci run #21（53119933524）、release run #20（53119938742）success。**修复打开存储页 `/storage` 必现 “Something went wrong!”**：后端 `/api/v1/storage/stats` 返回 500，日志 `list storage activity: sql: Scan error on column index 4, name "payload": unsupported Scan, storing driver.Value type string into type *json.RawMessage`。原因是生成查询 `ListRecentStorageActivity` 直接扫描 `user_events.payload` 到 `json.RawMessage`，modernc SQLite 返回 string；新增手写 `sqlcgen.ListRecentStorageActivityPayload` 先扫 `[]byte` 再转 `json.RawMessage`，catalog Dashboard 改调它；`manual_storage_test.go` 真实 SQLite 回归测试。全端共用后端所以全端恢复。详见 §12.11。
 
@@ -444,3 +446,22 @@ whenToUse: 任何涉及 Teldrive Portable v3 / 去 PostgreSQL / SQLite 迁移 / 
 - 修复：`internal/db/sqlcgen/manual.go` 新增 `ListRecentStorageActivityPayload(ctx, ListRecentStorageActivityParams) ([]*ListRecentStorageActivityRow,error)`，同 SQL（该 user 的 12 种 storage 事件，按 id DESC，LIMIT activity_limit），`var payload []byte; rows.Scan(...,&payload,...); item.Payload=json.RawMessage(payload)`；`internal/catalog/storage.go StorageDashboard` 改调 `queries.ListRecentStorageActivityPayload`。未手改生成文件；生成的旧方法保留未用。
 - 回归测试 `internal/db/sqlcgen/manual_storage_test.go`：`modernc.org/sqlite` :memory: 建 user_events 表，插入 `file.created`/`share.created` 两条 payload 带 `name` 的事件，调用新方法验证 2 行、倒序、payload 完整、resource_id/occurred_at 读出。全量 `go build ./...`、`go vet ./internal/... ./cmd/...`、`go test -count=1 -short ./...` 通过（app/catalog/sqlcgen 均 ok）。本次仅后端 SQL/Go 改动，UI 无改动、无需重新构建前端。
 - 发布：commit `302a40e` push main + tag `v3.3.2`；ci #21 success、release #20 success；资产：Teldrive-Setup-3.3.2.exe 20693KB、teldrive-2-win64.zip 26845KB、SHA256SUMS。用户尚未安装 v3.3.2 确认存储页恢复。
+
+### 12.12 v3.4.0（2027-01-01 22:25）：上传可选随机分片大小
+
+- 用户需求：“去在上传增加随机分片大小（可以选择开启如果关闭则跟现在一样包括UI）”，随后澄清“但是随机就是用户指定的范围默认为512-1G”。
+- 后端：
+  - `internal/app/upload_api.go`：`/api/desktop/upload/pick` 请求增加 `randomPartSize`、`minPartSize`、`maxPartSize`；`normalizePickedRandomChunkRange` 处理默认 512–1024 MiB、范围 64–2000 MiB、min ≤ max；传入 `jobs.UploadBatchArgs` 的 `RandomPartSize`/`MinPartSize`/`MaxPartSize`（JSON `random_part_size`/`min_part_size`/`max_part_size`）。
+  - `internal/jobs/upload_source.go`：`UploadBatchWorker.Work` 展开文件后，若启用随机则对每个文件独立调用 `pickRandomChunkSize`（生产 `randomUploadChunkSizeInRange` 用 `crypto/rand.Int`，范围含首尾、16 MiB 对齐）；结果写入各 `UploadSourceArgs.ChunkSize`，因此重试/持久化任务沿用同一大小；关闭时仍用原 `ChunkSize` 归一化路径。`normalizeRandomUploadChunkRange` 负责默认值与归一化。
+  - 不改 SQL/schema/生成 API。
+- 前端：
+  - `ui/src/features/uploads/store.ts`：`UploadSettings` 增加 `randomPartSize`（默认 false）、`randomMinPartSize`（默认 512 MiB）、`randomMaxPartSize`（默认 1024 MiB）；`readSettings`/`setSettings` 归一化（64–2000 MiB，16 MiB 步进，范围自动保持有序）；`partSizeForUpload` 在关闭时原样返回 preferred，开启时从范围随机取一个值；`getOrCreateSession` 仅新建会话时调用。
+  - `ui/src/routes/_settings.settings.uploads.tsx`：新增「Random part size」开关；关闭时仍渲染原「Preferred part size」NumberField（布局不变）；开启时替换为 min/max 两个 NumberField，onBlur 对齐并自动把另一端顶到合法值。
+  - `ui/src/features/uploads/backend.ts`、`file-manager.tsx`：后端 picker 请求带随机开关与范围；浏览器上传由 store 随机。
+  - 四语言翻译补齐（en 源 key 回退）；e2e `file-manager.spec.ts` mock 上传会话回显请求的 `preferredPartSize`，新增三个用例。
+- 验证：
+  - Go 定向测试：`TestNormalizeRandomUploadChunkRange`、`TestRandomUploadChunkSizeStaysAlignedInsideRange`（200 次抽样、16 MiB 对齐、范围内）、`TestUploadBatchWorkerUsesFreshRandomChunkSizePerFile`、`TestNormalizePickedRandomChunkRange` PASS。
+  - 全量 `go build ./...`、`go vet ./internal/... ./cmd/...`、`go test -count=1 -short ./...` exit 0；UI `tsc --noEmit`、`vite build` exit 0（161 assets precompressed）。
+  - Playwright Chromium：5 个相关用例通过（原有加密/固定大小/持久化 2 个 + 新开关/范围编辑 1 个 + 浏览器随机请求 1 个 + 后端 picker 转发 1 个）。mobile：4 passed，1 skipped（backend picker 仅在电脑）。
+  - 尚未用真实 Telegram 账号执行随机分片上传；待用户安装确认。
+- 发布：commit `d6b8c55`，ci #24（53150520734）、release #21（53150527522）success；资产 Teldrive-Setup-3.4.0.exe 20701KB、teldrive-2-win64.zip 26848KB、SHA256SUMS。
