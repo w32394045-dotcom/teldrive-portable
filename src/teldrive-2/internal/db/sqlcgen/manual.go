@@ -668,6 +668,55 @@ func (q *Queries) ListUserEventsAfter(ctx context.Context, arg ListUserEventsAft
 	return items, rows.Err()
 }
 
+// ListRecentStorageActivityPayload is the SQLite-safe form of
+// ListRecentStorageActivity. modernc's SQLite driver returns a JSON text
+// column as a Go string; database/sql cannot scan that directly into
+// json.RawMessage (which is why the generated method fails on any real event).
+// Scanning through []byte first keeps the JSON payload intact and works on
+// every driver. The dashboard calls this method instead of the generated one.
+func (q *Queries) ListRecentStorageActivityPayload(ctx context.Context, arg ListRecentStorageActivityParams) ([]*ListRecentStorageActivityRow, error) {
+	const query = `SELECT id, event_type, resource_type, resource_id, payload, occurred_at
+		FROM user_events
+		WHERE user_id = ?1
+		  AND event_type IN (
+		    'file.created', 'file.trashed', 'file.restored', 'file.purged',
+		    'upload.completed', 'upload.aborted', 'upload.expired',
+		    'share.created', 'share.deleted',
+		    'channel.created', 'channel.updated', 'channel.deleted'
+		  )
+		ORDER BY id DESC
+		LIMIT ?2`
+	rows, err := q.db.QueryContext(ctx, query, arg.UserID, arg.ActivityLimit)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	items := []*ListRecentStorageActivityRow{}
+	for rows.Next() {
+		var item ListRecentStorageActivityRow
+		var payload []byte
+		if err := rows.Scan(
+			&item.ID,
+			&item.EventType,
+			&item.ResourceType,
+			&item.ResourceID,
+			&payload,
+			&item.OccurredAt,
+		); err != nil {
+			return nil, err
+		}
+		item.Payload = json.RawMessage(payload)
+		items = append(items, &item)
+	}
+	if err := rows.Close(); err != nil {
+		return nil, err
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
 type ListReferencedMessageIDsParams struct {
 	TargetChannelID int64   `json:"target_channel_id"`
 	MessageIds      []int64 `json:"message_ids"`

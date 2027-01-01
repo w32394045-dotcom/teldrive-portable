@@ -79,7 +79,7 @@ func (s *Service) StorageDashboard(ctx context.Context, userID int64) (StorageDa
 	if err != nil {
 		return StorageDashboard{}, fmt.Errorf("list storage channels: %w", err)
 	}
-	activityRows, err := s.queries.ListRecentStorageActivity(ctx, sqlcgen.ListRecentStorageActivityParams{
+	activityRows, err := s.queries.ListRecentStorageActivityPayload(ctx, sqlcgen.ListRecentStorageActivityParams{
 		UserID: userID, ActivityLimit: 8,
 	})
 	if err != nil {

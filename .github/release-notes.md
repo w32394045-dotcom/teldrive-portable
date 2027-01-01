@@ -1,3 +1,14 @@
+# Teldrive Portable v3.3.2 — 修复打开“存储”页返回 500 的问题
+
+## v3.3.2 修复（本次）
+
+- **修复所有端打开“存储”页（`/storage`）必然显示 “Something went wrong!” 的问题**：这是后端 `/api/v1/storage/stats` 在 SQLite 上返回 500 导致的。运行时错误为 `list storage activity: sql: Scan error on column index 4, name "payload": unsupported Scan, storing driver.Value type string into type *json.RawMessage`——SQLite 驱动把 `user_events.payload` 这个 JSON 文本列返回成 Go `string`，`database/sql` 不能直接扫描进 `json.RawMessage`。此前没有事件数据时页面不报错，一旦有文件/上传/分享等事件就会稳定失败。
+- **修复方式**：在 `internal/db/sqlcgen/manual.go` 新增 `ListRecentStorageActivityPayload`，先把 `payload` 扫描进 `[]byte` 再赋值给 `json.RawMessage`；`internal/catalog/storage.go` 的存储仪表盘改用该方法。生成代码保持不手改，其余统计查询不变。
+- 新增回归测试 `manual_storage_test.go`：用真实 `modernc.org/sqlite` 建表并插入两条包含 `name` 的用户事件，验证 payload 完整读出、倒序与 `resource_id/occurred_at` 正确，直接覆盖原先失败的扫描路径。该修复同时作用于电脑端、手机端/其他设备端及 PWA，因为它们共用同一个后端接口。
+- 验证：新增测试通过；`go build ./...`、`go vet`、`go test -count=1 -short ./...` 全量通过。
+
+---
+
 # Teldrive Portable v3.3.1 — 手机 PWA 真正可安装：局域网 HTTPS + 本机 CA 引导
 
 ## v3.3.1 更新（本次）
