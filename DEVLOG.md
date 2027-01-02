@@ -6,7 +6,7 @@
 | --- | --- |
 | 项目 | Teldrive Portable v3（仓库 `w32394045-dotcom/teldrive-portable`） |
 | 最近更新 | 2027-01-02（Asia/Shanghai） |
-| 最新版本 | v3.6.0，tag `v3.6.0` = `32fdcdb` |
+| 最新版本 | v3.7.0，tag `v3.7.0` = `3713689` |
 | 详细交接 | `.dsh/skills/teldrive-v3-migration/SKILL.md`；长期记忆 `~/.dsh/skills/teldrive-memory/SKILL.md` |
 | 依据 | 用户反馈原话、GitHub Actions 运行结果、Release 资产、本机命令输出、`%LOCALAPPDATA%\Teldrive\logs\teldrive.log` |
 | 标注约定 | **已实测**＝本机实际运行/查询过；**待真机**＝模拟或单测过关但未在真实手机确认；**推断**＝未直接验证 |
@@ -15,6 +15,7 @@
 
 | 版本 | 代码提交 | 关键内容 | CI / Release | 产物 |
 | --- | --- | --- | --- | --- |
+| v3.7.0 | `3713689` | 外部播放快捷入口：文件列表选中操作栏 + Toast 二维码直达 + 桌面右键菜单 | CI #32（53249468464）/ Release #25（53249472246），均 success | Setup 20766 KB、zip 26927 KB、SHA256SUMS |
 | v3.6.0 | `32fdcdb` | 播放预读缓冲可调：默认 128 MiB，预设 32 MiB–1 GiB，自定义 KiB–GiB，保存后对新播放请求即时生效 | CI #30（53247555045）/ Release #24（53247559891），均 success | Setup 20763 KB、zip 26925 KB、SHA256SUMS |
 | v3.5.0 | `618b1f4` | 外部播放：固定短链接、二维码、到期硬关闭、时长/协议设置 | CI #28（53159364845）/ Release #23（53159368085），均 success | Setup 20747 KB、zip 26911 KB、SHA256SUMS |
 | v3.4.1 | `f5e7e52` | 视频 Range 请求复用热 Telegram 下载客户端，修复打开慢/反复缓冲 | CI #26（53152340642）/ Release #22（53152345307），均 success | Setup 20692 KB、zip 26849 KB、SHA256SUMS |
@@ -309,7 +310,48 @@
 - commit `32fdcdb` push main + tag `v3.6.0`；CI #30（53247555045）success、Release #24（53247559891）success。
 - 资产：`Teldrive-Setup-3.6.0.exe` 20763 KB、`teldrive-2-win64.zip` 26925 KB、`SHA256SUMS`。
 
-## 9. 可复用坑清单
+## 9. v3.7.0 — 外部播放快捷入口（2027-01-02）
+
+### 触发与决策
+
+- 用户反馈外部播放必须打开视频预览才能点按钮，操作麻烦；讨论后选定：文件列表选中单个视频/音频后底部操作栏出现播放图标，创建/复用链接并自动复制，Toast 带「QR 码」入口；桌面端再加右键媒体文件菜单。保留预览顶部按钮；多选批量与悬停小按钮暂不做。
+
+### 改动
+
+| 文件 | 改动 |
+| --- | --- |
+| `features/streams/use-open-external-playback.ts` | 新建共享 mutation hook：`POST /external-playback/links`，成功后失效链接列表、复制 URL、toast 成功/失败提示并带「QR 码」action；action 导航 `/external-playback?qr=<fileId>`；失败/复制失败均给用户反馈 |
+| `features/streams/media.ts` | `isExternalPlayableFile`：active 文件 + 预览的 `previewMedia`（MIME/扩展名回退）判定 video/audio |
+| `features/streams/external-playback-button.tsx` | 预览顶部按钮改用共享 hook，保持原权限 gating 与文案，现在 toast 也带 QR 入口 |
+| `routes/external-playback.tsx`、`features/streams/external-playback-page.tsx` | route `validateSearch` 接收 `qr`；页面用 `useSearch` 找对应链接并自动打开二维码 `AppDialog`，用 `handledQr` ref 防止关闭后立即重开；关闭时清 `qr` 查询参数 |
+| `features/files/file-selection-toolbar.tsx` | 新 `onExternalPlayback` 可选 prop；仅单个文件且父级传入时渲染 PlayIcon 图标按钮（aria-label External playback），禁用态随 pending |
+| `features/files/file-manager.tsx` | 权限 `system.manageUsers` + 单选中媒体文件时传 `onExternalPlayback`；底部操作栏 pending 包含外链 mutation；页面状态 `contextMenu{file,x,y}`，右键媒体文件选中目标；操作直接 mutate 并关闭菜单；新渲染 FileContextMenu |
+| `features/files/file-context-menu.tsx` | 新自定义右键菜单：fixed 定位并按视口夹取，显示文件名 + PlayIcon「外部播放」，聚焦菜单项，Esc/点击外部/滚动/resize 关闭；非媒体不拦截系统菜单 |
+| `features/files/file-browser.tsx` | `FileBrowser` 与 `FileCollection` 增加 `onFileContextMenu(file,x,y)=>boolean`，在 `GridListItem.onContextMenu` 调用；true 才 `preventDefault`，否则保留原生菜单 |
+| 四语言 i18n | 新增 `File actions` 翻译；复用已有 `External playback`、`QR code` 等键 |
+| `ui/e2e/external-playback.spec.ts` | 测试 fixture 增加 text 文件与 POST 后 links 同步；新增两条 Chromium 用例：选中媒体→操作栏创建→toast QR→自动打开对应二维码弹窗；右键非媒体不出自定义菜单 / 右键媒体菜单项创建链接 |
+
+### 验证
+
+| 项 | 命令 / 路径 | 结果 |
+| --- | --- | --- |
+| UI 类型检查 | `tsc --noEmit -p tsconfig.json` | exit 0 |
+| UI 生产构建 | `node node_modules/vite/bin/vite.js build` | exit 0；167 assets precompressed |
+| Playwright 回归 | `external-playback.spec.ts` + `playback-settings.spec.ts`，`--project=chromium --project=mobile --workers=1` | 8 passed / 4 skipped（桌面侧栏/设置/预览/选中操作栏/右键/播放缓冲 + mobile 设置与播放缓冲） |
+| 后端 | 未改后端；接口、权限、store 不变 | 无需重跑新代码；v3.6.0 全量 Go 已通过 |
+
+### 边界 / 未验证
+
+- 多选时不显示外部播放按钮；右键只对单个目标文件操作（右键会替换当前选择为右键目标）。
+- 仅 owner/admin 可见；共享给我/分享页等非拥有者列表未加此入口。
+- 手机端选中操作栏复用同一按钮，但本轮自动化只跑了桌面操作栏/右键；移动端已有设置页回归通过，真机触摸选中体验待用户确认。
+
+### 发布
+
+- commit `3713689` push main + tag `v3.7.0`；CI #32（53249468464）success、Release #25（53249472246）success。
+- 资产：`Teldrive-Setup-3.7.0.exe` 20766 KB、`teldrive-2-win64.zip` 26927 KB、`SHA256SUMS`。
+
+## 10. 可复用坑清单
 
 | # | 症状 | 根因 | 修法 | 防复发 |
 | --- | --- | --- | --- | --- |
@@ -318,7 +360,7 @@
 | 3 | 手机装不上 PWA，电脑 localhost 正常 | LAN HTTP 非安全上下文，Chrome 禁用 SW / 安装 | 局域网 HTTPS + 本机 CA 引导页 | `lan_https_test.go` 测 CA、SAN、信任握手、Start |
 | 4 | Windows runner 的 MIME 测试失败 | `.js` 被报成 `application/javascript` 而非 `text/javascript` | 测试同时接受两种标准 MIME；`.webmanifest` 显式设为 `application/manifest+json` | `webui_test.go` |
 
-## 10. 待决 / 遗留
+## 11. 待决 / 遗留
 
 - **待用户确认**：安装 v3.4.0 后真实上传（固定/随机）正常；安装 v3.3.2 后 `/storage` 恢复；手机端 CA 安装后已确认可安装 PWA（用户 2027-01-01 22:xx 反馈“现在可以了”，曾疑为缓存未刷新）。
 - **待真机**：真实手机视频播放与横竖屏方向锁；Android / iPhone 安装本机 CA 的具体系统菜单差异。
@@ -328,4 +370,4 @@
 - **待讨论（并发访问）**：确认用户所说“同一个设备无法同时访问一个文件”的具体复现（同一手机/浏览器多标签同时打开、还是手机+电脑同时播放）；是否要加同文件共享分块缓存与 singleflight、连接池客户端数、并发上限与限流策略。
 - **待用户确认（v3.5.0）**：真实 VLC/MPV/手机播放器能否用短链接正常播放、延长与到期断流是否如预期；协议 HTTP/HTTPS 与局域网地址可用性。
 - **待用户确认（v3.6.0）**：安装后 128 MiB 或自定义缓冲对高码率视频的实际改善；不做自动调节、不做上传让路。
-- **待讨论（外链入口）**：在文件列表选中单个视频/音频后直接创建外部播放链接（工具栏入口 + 是否弹窗展示二维码/复制），保留预览按钮；尚未实现。
+- **已实现（v3.7.0）**：文件列表选中单个视频/音频后底部操作栏播放图标创建/复制，Toast 的 QR 码直达二维码弹窗；桌面右键媒体文件菜单；预览按钮保留。

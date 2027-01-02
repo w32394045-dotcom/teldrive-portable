@@ -8,9 +8,11 @@ whenToUse: 任何涉及 Teldrive Portable v3 / 去 PostgreSQL / SQLite 迁移 / 
 
 > 用户已明确同意做这次大改，全部功能必须保留。用户对现有 GUI 和 PostgreSQL 极度不满（"越用越恶心"）。
 > 本 skill 是压缩会话后的唯一权威上下文；开工前通读，改完代码同步更新本文件。
-> 面向执行者的可复核工程日志见仓库根 `DEVLOG.md`（v3.3.0–v3.6.0 发布证据、事故根因、验证命令与遗留项）。
+> 面向执行者的可复核工程日志见仓库根 `DEVLOG.md`（v3.3.0–v3.7.0 发布证据、事故根因、验证命令与遗留项）。
 
-## 快速接手（2027-01-02 12:25 最新状态，先读这段）
+## 快速接手（2027-01-02 12:50 最新状态，先读这段）
+
+- **已发布 v3.7.0**：tag `v3.7.0` = main `3713689`。Release：https://github.com/w32394045-dotcom/teldrive-portable/releases/tag/v3.7.0 ，资产 `Teldrive-Setup-3.7.0.exe`（20766KB）、`teldrive-2-win64.zip`（26927KB）、`SHA256SUMS`；ci run #32（53249468464）、release run #25（53249472246）success。**外部播放快捷入口**：文件列表选中单个视频/音频后，底部选中操作栏出现播放图标（owner/admin）→ 创建/复用链接并自动复制，提示“外部播放链接已复制”带「QR 码」action → 跳 `/external-playback?qr=<fileId>` 自动打开对应二维码弹窗；桌面右键音视频文件弹出带文件名的自定义菜单（External playback），非媒体保留系统右键；预览顶部按钮保留并共用 hook/Toast。UI tsc/build（167 assets）+ Playwright 8 passed/4 skipped（external-playback + playback-settings，chromium+mobile）通过。详见 §12.16 / DEVLOG §9。
 
 - **已发布 v3.6.0**：tag `v3.6.0` = main `32fdcdb`。Release：https://github.com/w32394045-dotcom/teldrive-portable/releases/tag/v3.6.0 ，资产 `Teldrive-Setup-3.6.0.exe`（20763KB）、`teldrive-2-win64.zip`（26925KB）、`SHA256SUMS`；ci run #30（53247555045）、release run #24（53247559891）success。**播放预读缓冲可调**：设置 → 偏好设置 → 播放（仅 owner/admin）新增 `Streaming buffer`；默认由 32 MiB 提到 **128 MiB**（每活动流约 128 个 1 MiB 块），预设 32/128/256/512 MiB、1 GiB，自定义 KiB/MiB/GiB，范围 1 MiB–4 GiB 按 1 MiB 向上取整；保存到 `${dataDir}/stream-buffer.json`，无需重启，对新 Range 播放请求生效，已开流需重开视频/重启外部播放器。下载池/读取器通过 `streambuffer.Store.BufferChunks` 动态取块数；旧 `download-read-buffers` 配置忽略，`download-read-parallel` 保留。`/api/playback/settings` GET/PUT。用户明确**不做自动缓存调节，也不做播放时自动上传让路**。全量 Go + UI tsc/build + Playwright 2 passed（Chromium/mobile）+ 真实二进制 401 smoke 通过；真实高码率观看效果待用户确认。详见 §12.15 / DEVLOG §8。
 
@@ -526,4 +528,21 @@ whenToUse: 任何涉及 Teldrive Portable v3 / 去 PostgreSQL / SQLite 迁移 / 
 - 验证：`go test -count=1 -short ./internal/streambuffer/ ./internal/telegramstore/ ./internal/config/` PASS；全量 `go build ./...`、`go vet ./internal/... ./cmd/...`、`go test -count=1 -short ./...` exit 0；UI `tsc --noEmit`、`vite build` exit 0（166 assets）；Playwright `e2e/playback-settings.spec.ts --project=chromium --project=mobile` 2 passed（默认 128、256 预设、自定义 64 MiB、1536 KiB→2 MiB、GiB 1 预设请求体）；临时真实二进制（临时数据目录、端口 18822）GET/PUT `/api/playback/settings` 未登录均 401。
 - 决策/边界：**不做缓存自动调节，不做播放时自动上传让路**（用户明确）。缓冲是每活动播放流的内存预读预算，非磁盘缓存；不跨 Range/分片复用，不增加平均吞吐；多流各自占用；改设置只对新的播放请求生效。`stream-buffer.json` 与 `config.toml` 分离，默认 128 MiB。
 - 发布：commit `32fdcdb`，ci #30（53247555045）success、release #24（53247559891）success；资产 Teldrive-Setup-3.6.0.exe 20763KB、teldrive-2-win64.zip 26925KB、SHA256SUMS。
-- 下一步讨论：文件列表选中单个视频/音频后直接「外部播放」的入口（推荐 FileSelectionToolbar 图标按钮，保留预览按钮；是否弹窗展示复制/二维码待用户定），尚未实现。
+- 下一步讨论（已于 v3.7.0 实现，见 §12.16）：文件列表选中单个视频/音频后直接「外部播放」的入口（FileSelectionToolbar 图标按钮 + Toast QR + 桌面右键，保留预览按钮）。
+
+### 12.16 v3.7.0（2027-01-02 12:50）：外部播放快捷入口（选中操作栏 + 桌面右键）
+
+- 用户确认做推荐方案：文件列表选中单个视频/音频 → 底部操作栏播放图标 → 一键创建/复用链接、自动复制、Toast 带二维码/管理入口；同时加桌面右键媒体文件菜单；保留预览顶部按钮。
+- 实现：
+  - 新 `ui/src/features/streams/use-open-external-playback.ts`：共享 mutation hook。成功后 `invalidateQueries(externalPlaybackLinks)`、`copyText(link.url)`、`toast.success("External playback link copied", {description, action: {label:"QR code", onClick: navigate({to:"/external-playback", search:{qr: link.fileId}})}})`；复制失败 toast.error 也带 QR action；失败 toast 保留“无法开始”。
+  - 新 `ui/src/features/streams/media.ts`：`isExternalPlayableFile(file)` = active + `previewMedia` kind video/audio（MIME 前缀 + 扩展名回退，MKV 可识别）。
+  - `external-playback-button.tsx` 改用共享 hook（去掉内部 mutation/复制逻辑），保持 owner/admin gating，新增 Toast QR action。
+  - `routes/external-playback.tsx`：`validateSearch` 解析可选 `qr`；`external-playback-page.tsx` 用 `useSearch({from:"/external-playback"})`，加载 links 后按 fileId 自动 `setQrLink`，`handledQr` ref 防关闭重开；关闭弹窗 navigate 清除 `qr` 查询参数（replace）。
+  - `file-selection-toolbar.tsx`：新增 `onExternalPlayback?` prop，单文件时渲染 PlayIcon icon-only Button（aria-label `External playback`），与其它操作一样受 pending 禁用。
+  - `file-manager.tsx`：`canManageExternalPlayback = user.capabilities.includes("system.manageUsers")`；选中单文件且 `isExternalPlayableFile` 时传回调；`contextMenu` state `{file,x,y}`；`FileBrowser.onFileContextMenu` callback 对媒体返回 true、非媒体 false；右键媒体会切 activePane + 单选该文件；菜单操作关闭并 mutate。
+  - 新 `file-context-menu.tsx`：`role="menu"` 自定义 fixed 菜单，显示文件名 + PlayIcon「外部播放」；`left/top` 按窗口夹取（232×104 预留）；挂载聚焦菜单项，Esc/window pointerdown 外部/resize/scroll 关闭；按钮 disabled pending；菜单自身右键 preventDefault。
+  - `file-browser.tsx`：`FileBrowser`/`FileCollection` 增加 `onFileContextMenu(file,x,y)=>boolean`，`GridListItem.onContextMenu` 合并；true 才 preventDefault，保证非媒体原生菜单。
+  - i18n：新增 `File actions` 四语言（zh-CN 文件操作、zh-TW 檔案操作、ja ファイル操作、ko 파일 작업）；其余复用已有外部播放键。
+- 测试：新 fixture text 文件 + POST 后 links.push 同步；`external-playback.spec.ts` 新增 2 条 Chromium 用例（选中操作栏：非媒体无按钮、视频按钮创建复制、Toast QR 直达 `/external-playback?qr=` 并打开 URL；右键：非媒体无自定义 menu、媒体菜单项创建外链）；`external-playback.spec.ts` + `playback-settings.spec.ts` 双 project = 8 passed / 4 skipped（桌面用例在 mobile skip）；UI tsc、vite build（167 assets precompressed）exit 0。无后端改动。
+- 边界：多选不显示按钮；右键会替换选择为目标文件；仅 owner/admin；共享/分享页未加入口；手机端选中操作栏逻辑复用但本轮移动端只回归设置页，真机触摸选中待确认。
+- 发布：commit `3713689`，ci #32（53249468464）success、release #25（53249472246）success；资产 Teldrive-Setup-3.7.0.exe 20766KB、teldrive-2-win64.zip 26927KB、SHA256SUMS。
