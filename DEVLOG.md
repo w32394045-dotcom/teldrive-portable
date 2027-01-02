@@ -5,8 +5,8 @@
 | 项 | 值 |
 | --- | --- |
 | 项目 | Teldrive Portable v3（仓库 `w32394045-dotcom/teldrive-portable`） |
-| 最近更新 | 2027-01-01（Asia/Shanghai） |
-| 最新版本 | v3.5.0，tag `v3.5.0` = `618b1f4` |
+| 最近更新 | 2027-01-02（Asia/Shanghai） |
+| 最新版本 | v3.6.0，tag `v3.6.0` = `32fdcdb` |
 | 详细交接 | `.dsh/skills/teldrive-v3-migration/SKILL.md`；长期记忆 `~/.dsh/skills/teldrive-memory/SKILL.md` |
 | 依据 | 用户反馈原话、GitHub Actions 运行结果、Release 资产、本机命令输出、`%LOCALAPPDATA%\Teldrive\logs\teldrive.log` |
 | 标注约定 | **已实测**＝本机实际运行/查询过；**待真机**＝模拟或单测过关但未在真实手机确认；**推断**＝未直接验证 |
@@ -15,6 +15,7 @@
 
 | 版本 | 代码提交 | 关键内容 | CI / Release | 产物 |
 | --- | --- | --- | --- | --- |
+| v3.6.0 | `32fdcdb` | 播放预读缓冲可调：默认 128 MiB，预设 32 MiB–1 GiB，自定义 KiB–GiB，保存后对新播放请求即时生效 | CI #30（53247555045）/ Release #24（53247559891），均 success | Setup 20763 KB、zip 26925 KB、SHA256SUMS |
 | v3.5.0 | `618b1f4` | 外部播放：固定短链接、二维码、到期硬关闭、时长/协议设置 | CI #28（53159364845）/ Release #23（53159368085），均 success | Setup 20747 KB、zip 26911 KB、SHA256SUMS |
 | v3.4.1 | `f5e7e52` | 视频 Range 请求复用热 Telegram 下载客户端，修复打开慢/反复缓冲 | CI #26（53152340642）/ Release #22（53152345307），均 success | Setup 20692 KB、zip 26849 KB、SHA256SUMS |
 | v3.4.0 | `d6b8c55` | 可选随机上传分片大小（用户范围，默认 512–1024 MiB） | CI #24（53150520734）/ Release #21（53150527522），均 success | Setup 20701 KB、zip 26848 KB、SHA256SUMS |
@@ -264,7 +265,51 @@
 - 资产：`Teldrive-Setup-3.5.0.exe` 20747 KB、`teldrive-2-win64.zip` 26911 KB、`SHA256SUMS`。
 - 更新方式：托盘退出旧版 → 安装 v3.5.0 → 侧栏「外部播放」或视频/音频预览顶部入口；设置 → Security → 外部播放可改默认时长/协议。
 
-## 8. 可复用坑清单
+## 8. v3.6.0 — 播放预读缓冲可调（2027-01-02）
+
+### 触发与决策
+
+- 用户反馈高码率视频观看途中仍会卡顿，并主动确认当时机器上的 `onimai-to-z-admin/transfer_v1_to_z.py` 大文件转存是并发因素。现场日志：转存 S01E02 时分片 PUT 约 35–45 秒/128 MiB、脚本状态上传约 5.3 MB/s，总目标 77 GB 仅完成约 13%；同期本机 Edge 网页播放器对 `Onimai...REMUX.AVC.FLAC...mkv` 连续发 Range 请求，单个 206 生命周期 1.35s–43.88s。
+- 诊断结论：v3.4.1 已解决热连接复用；当前 `download-read-parallel=4`、`download-read-buffers=32` 只给单流约 32–36 MiB 服务端预读，128 Mbps 以下高码率 REMUX 只够数秒抖动。用户决定先把缓冲区暴露为可调项并默认提高到 128 MiB，预设 + 自定义（KB–GB）。
+- 用户随后明确：不做缓存大小自动调节，也不做“播放时自动给上传让路”。外部播放入口扩展到文件列表选中操作是下一步讨论项，尚未在本版实现。
+
+### 改动
+
+| 文件 / 包 | 改动 |
+| --- | --- |
+| `internal/streambuffer/store.go`、`store_test.go` | 新包：数据目录 `stream-buffer.json` 持久化 `bufferBytes`（0600）；默认 128 MiB，范围 1 MiB–4 GiB，按 1 MiB 块向上取整；`BufferChunks()` 给读取器使用；坏文件/非法范围明确报错 |
+| `internal/telegramstore/gotd.go`、`download_pool.go`、`buffer_provider_test.go` | 新增 `WithDownloadReadBuffersFunc` 与 `DownloadClientPoolConfig.ReadBuffersFn`；默认缓冲常量 128；每次新建 Range reader/下载会话读取最新块数，旧 reader 保持启动时容量 |
+| `internal/app/playback_settings.go` | `/api/playback/settings` GET/PUT（owner/admin）：返回 `bufferBytes` 与 min/max/chunk 约束；非法范围 422，保存失败 500 |
+| `internal/app/telegram_components.go`、`webdav.go`、`app.go` | 启动加载 stream-buffer store；注入 gotd storage 与下载客户端池；extra API 经 security + CSRF 挂载设置接口 |
+| `internal/config/config.go`、`config_test.go`、`config.sample.toml` | 移除 `DownloadReadBuffers` 字段，旧 `download-read-buffers` 被忽略仍可加载；`download-read-parallel` 保留 |
+| `ui/src/routes/_settings.tsx`、`_settings.settings.playback.tsx` | 设置 → 偏好设置 → 播放（仅 `system.manageUsers` 可见）；页面预设 32 MiB / 128 MiB / 256 MiB / 512 MiB / 1 GiB + 自定义；自定义单位 KiB/MiB/GiB，1 MiB–4 GiB，向上取整提示；保存成功更新 query cache，注明仅新播放请求生效 |
+| `ui/src/features/playback/{buffer.ts,api.ts}`、`api/query-keys.ts`、四语言 i18n | 字节/单位换算、预设判定、zod schema、查询与 mutation、17 条文案四语言补齐 |
+| `ui/e2e/playback-settings.spec.ts` |  Chromium + mobile：默认 128 MiB、切 256 MiB、自定义 64 MiB、1536 KiB→2 MiB、切 GiB→1 GiB 并验证 PUT 请求体 |
+
+### 验证
+
+| 项 | 命令 / 路径 | 结果 |
+| --- | --- | --- |
+| 存储单测 | `go test -count=1 -short ./internal/streambuffer/` | 默认 128、取整、上下界、持久化重载、坏文件拒绝 PASS |
+| 缓冲提供器 / 配置 | `go test -count=1 -short ./internal/telegramstore/ ./internal/config/` | 运行时块数变化、默认 128、旧配置兼容 PASS |
+| 全量 Go | `go build ./...`、`go vet ./internal/... ./cmd/...`、`go test -count=1 -short ./...` | exit 0；app、config、streambuffer、telegramstore 等 ok |
+| UI | `tsc --noEmit -p tsconfig.json`、`vite build` | exit 0；166 assets precompressed |
+| E2E | Playwright `e2e/playback-settings.spec.ts --project=chromium --project=mobile` | 2 passed |
+| 真实二进制 smoke | 临时数据目录 + 端口 18822：GET/PUT `/api/playback/settings` 未登录 | 均返回 401，应用正常启动，临时文件/进程已清理 |
+| 真实效果 | 用户安装后以 128 MiB/自定义值观看高码率视频 | 未验证，待用户确认；平均吞吐不受缓冲大小影响 |
+
+### 边界
+
+- 预读缓冲是每条活动播放流的内存预算，多 Range/多设备并发各自占用；页面已注明。它不是磁盘缓存，不跨 Range 复用、不改变分片边界，也不增加 Telegram 平均吞吐。
+- 修改只对新的播放请求生效；正在播放的流需重新打开视频或重启外部播放器。
+- 旧 `download-read-buffers` 配置键被忽略，新默认固定为 128 MiB；UI 设置持久化于数据目录，不写回 `config.toml`。
+
+### 发布
+
+- commit `32fdcdb` push main + tag `v3.6.0`；CI #30（53247555045）success、Release #24（53247559891）success。
+- 资产：`Teldrive-Setup-3.6.0.exe` 20763 KB、`teldrive-2-win64.zip` 26925 KB、`SHA256SUMS`。
+
+## 9. 可复用坑清单
 
 | # | 症状 | 根因 | 修法 | 防复发 |
 | --- | --- | --- | --- | --- |
@@ -273,7 +318,7 @@
 | 3 | 手机装不上 PWA，电脑 localhost 正常 | LAN HTTP 非安全上下文，Chrome 禁用 SW / 安装 | 局域网 HTTPS + 本机 CA 引导页 | `lan_https_test.go` 测 CA、SAN、信任握手、Start |
 | 4 | Windows runner 的 MIME 测试失败 | `.js` 被报成 `application/javascript` 而非 `text/javascript` | 测试同时接受两种标准 MIME；`.webmanifest` 显式设为 `application/manifest+json` | `webui_test.go` |
 
-## 9. 待决 / 遗留
+## 10. 待决 / 遗留
 
 - **待用户确认**：安装 v3.4.0 后真实上传（固定/随机）正常；安装 v3.3.2 后 `/storage` 恢复；手机端 CA 安装后已确认可安装 PWA（用户 2027-01-01 22:xx 反馈“现在可以了”，曾疑为缓存未刷新）。
 - **待真机**：真实手机视频播放与横竖屏方向锁；Android / iPhone 安装本机 CA 的具体系统菜单差异。
@@ -282,3 +327,5 @@
 - **待讨论（视频音频）**：长片 E-AC-3/DDP 音轨需要服务端转码为 AAC/Opus（依赖 ffmpeg 体积/缓存/启动延迟）或明确提示不支持；暂未实现。
 - **待讨论（并发访问）**：确认用户所说“同一个设备无法同时访问一个文件”的具体复现（同一手机/浏览器多标签同时打开、还是手机+电脑同时播放）；是否要加同文件共享分块缓存与 singleflight、连接池客户端数、并发上限与限流策略。
 - **待用户确认（v3.5.0）**：真实 VLC/MPV/手机播放器能否用短链接正常播放、延长与到期断流是否如预期；协议 HTTP/HTTPS 与局域网地址可用性。
+- **待用户确认（v3.6.0）**：安装后 128 MiB 或自定义缓冲对高码率视频的实际改善；不做自动调节、不做上传让路。
+- **待讨论（外链入口）**：在文件列表选中单个视频/音频后直接创建外部播放链接（工具栏入口 + 是否弹窗展示二维码/复制），保留预览按钮；尚未实现。

@@ -8,9 +8,11 @@ whenToUse: 任何涉及 Teldrive Portable v3 / 去 PostgreSQL / SQLite 迁移 / 
 
 > 用户已明确同意做这次大改，全部功能必须保留。用户对现有 GUI 和 PostgreSQL 极度不满（"越用越恶心"）。
 > 本 skill 是压缩会话后的唯一权威上下文；开工前通读，改完代码同步更新本文件。
-> 面向执行者的可复核工程日志见仓库根 `DEVLOG.md`（v3.3.0–v3.5.0 发布证据、事故根因、验证命令与遗留项）。
+> 面向执行者的可复核工程日志见仓库根 `DEVLOG.md`（v3.3.0–v3.6.0 发布证据、事故根因、验证命令与遗留项）。
 
-## 快速接手（2027-01-01 23:45 最新状态，先读这段）
+## 快速接手（2027-01-02 12:25 最新状态，先读这段）
+
+- **已发布 v3.6.0**：tag `v3.6.0` = main `32fdcdb`。Release：https://github.com/w32394045-dotcom/teldrive-portable/releases/tag/v3.6.0 ，资产 `Teldrive-Setup-3.6.0.exe`（20763KB）、`teldrive-2-win64.zip`（26925KB）、`SHA256SUMS`；ci run #30（53247555045）、release run #24（53247559891）success。**播放预读缓冲可调**：设置 → 偏好设置 → 播放（仅 owner/admin）新增 `Streaming buffer`；默认由 32 MiB 提到 **128 MiB**（每活动流约 128 个 1 MiB 块），预设 32/128/256/512 MiB、1 GiB，自定义 KiB/MiB/GiB，范围 1 MiB–4 GiB 按 1 MiB 向上取整；保存到 `${dataDir}/stream-buffer.json`，无需重启，对新 Range 播放请求生效，已开流需重开视频/重启外部播放器。下载池/读取器通过 `streambuffer.Store.BufferChunks` 动态取块数；旧 `download-read-buffers` 配置忽略，`download-read-parallel` 保留。`/api/playback/settings` GET/PUT。用户明确**不做自动缓存调节，也不做播放时自动上传让路**。全量 Go + UI tsc/build + Playwright 2 passed（Chromium/mobile）+ 真实二进制 401 smoke 通过；真实高码率观看效果待用户确认。详见 §12.15 / DEVLOG §8。
 
 - **已发布 v3.5.0**：tag `v3.5.0` = main `618b1f4`。Release：https://github.com/w32394045-dotcom/teldrive-portable/releases/tag/v3.5.0 ，资产 `Teldrive-Setup-3.5.0.exe`（20747KB）、`teldrive-2-win64.zip`（26911KB）、`SHA256SUMS`；ci run #28（53159364845）、release run #23（53159368085）success。**新增外部播放短链接**：侧栏「外部播放」（共享给我下、存储上）管理临时通道；视频/音频预览顶部「外部播放」一键创建/复用并自动复制固定短路径 `http(s)://IP:端口/s/六位短码/文件名`（短码按文件固定、关闭期间 404、重新开启复用）。管理页支持复制、二维码、延长（10m/30m/1h/6h/12h/自定义/不自动关闭）、结束单条/全部；设置 → Security → 外部播放可设默认时长（10m/30m/1h/6h/12h/无限制/自定义 1 分钟–365 天；默认 6h）与协议 HTTP/HTTPS（HTTPS 仅局域网 HTTPS 运行时可用；改动仅影响新链接）。服务端状态持久化 `${dataDir}/external-playback.json`；到期或手动结束会取消活动流；`/s/` 无需 Cookie/API Key、支持 GET/HEAD/Range；复用热下载客户端。Go 单测+全量 build/vet/test、UI tsc/build、Playwright 4 passed/2 skipped、真实二进制 404/401 smoke 通过；真实 VLC/MPV/手机播放器取流待用户确认。详见 §12.14 / DEVLOG §7。
 
@@ -508,3 +510,20 @@ whenToUse: 任何涉及 Teldrive Portable v3 / 去 PostgreSQL / SQLite 迁移 / 
   - 局域网关闭时 HTTP 地址为 loopback，只能本机播放器用；LAN IP 变化后旧地址失效。HTTPS 需目标播放器信任本机 CA。
   - 真实 VLC/MPV/手机播放器取流、真实到期断流尚未用户验证。
 - 发布：commit `618b1f4`，ci #28（53159364845）success、release #23（53159368085）success；资产 Teldrive-Setup-3.5.0.exe 20747KB、teldrive-2-win64.zip 26911KB、SHA256SUMS。
+
+### 12.15 v3.6.0（2027-01-02 12:25）：播放预读缓冲可调（默认 128 MiB）
+
+- 触发：用户反馈高码率视频中途仍卡；在场日志确认 `onimai-to-z-admin/transfer_v1_to_z.py` 后台转存在跑（77 GB 总量约 13% 时上传约 5.3 MB/s、分片 PUT 35–45s/128 MiB），同时本机 Edge 内置播放器连续 Range；旧 `download-read-buffers=32`（4 并行）只剩约 6–8 秒高码率余量。用户确认先把缓冲做成可调并默认 128 MiB，预设 + KB–GB 自定义。
+- 后端：
+  - 新 `internal/streambuffer/store.go`：`DefaultBytes=128 MiB`、`MinBytes=1 MiB`、`MaxBytes=4 GiB`、`ChunkBytes=1 MiB`；`NormalizeBytes` 向上取整到 1 MiB；`Store{path,mu,bufferBytes}` 线程安全；`Load/Settings/SetBufferBytes/BufferChunks`；数据文件 `stream-buffer.json`（0600，临时文件+rename）；坏 JSON/越界启动报错。
+  - `internal/telegramstore/gotd.go`：默认 `defaultTelegramReadBuffers=128`；新增 `WithDownloadReadBuffersFunc(func() int)`，`GotdStorage.readBuffers()` 取动态值，`OpenRange` 与无池 `OpenDownloadSession` 使用；池会话已在创建时捕获块数。`download_pool.go`：`DownloadClientPoolConfig.ReadBuffersFn`，每次 `OpenDownloadSession` 取最新块数。
+  - `internal/app/playback_settings.go`：`GET/PUT /api/playback/settings`（owner/admin `authorizeManager`），PUT `{bufferBytes}`；响应 `{bufferBytes,minBufferBytes,maxBufferBytes,chunkBytes}`；越界 422 `invalid_buffer_size`，写失败 500；`webdav.go`/`app.go` 经 security+CSRF 挂载；`telegram_components.go` 从 `datadir.Dir()/stream-buffer.json` 加载并注入。
+  - `internal/config/config.go` 移除 `DownloadReadBuffers`（旧键被忽略仍可加载）；`config_test.go` 验证 `download-read-parallel=6` 仍生效；`config.sample.toml` 清理旧 `download-client-pool` 与 `download-read-buffers`。
+- 前端：
+  - 设置导航 Preferences 新增 `Playback`（`/settings/playback`，capability `system.manageUsers`，图标 PlayIcon 与外部播放共用），位于 Uploads 后、Appearance 前；不动手机底部导航。
+  - `ui/src/features/playback/buffer.ts`：单位因子 KiB/MiB/GiB、预设 [32,128,256,512,1024] MiB、`splitBuffer`、`bufferUnitLimits`、`alignedBufferBytes` 向上取整；`api.ts` zod schema + queryOptions + update；`query-keys.ts` 加 `playbackSettings`。
+  - `_settings.settings.playback.tsx`：读取失败/加载中状态；Select 预设立即保存，自定义 NumberField + 单位 Select + Apply；无效显示 `Enter a buffer size between 1 MiB and 4 GiB.`；说明“每条活动播放流预算/并发各自占用/仅新播放请求生效，需重开视频或重启外部播放器”；保存成功写 query cache；四语言 17 条文案。
+- 验证：`go test -count=1 -short ./internal/streambuffer/ ./internal/telegramstore/ ./internal/config/` PASS；全量 `go build ./...`、`go vet ./internal/... ./cmd/...`、`go test -count=1 -short ./...` exit 0；UI `tsc --noEmit`、`vite build` exit 0（166 assets）；Playwright `e2e/playback-settings.spec.ts --project=chromium --project=mobile` 2 passed（默认 128、256 预设、自定义 64 MiB、1536 KiB→2 MiB、GiB 1 预设请求体）；临时真实二进制（临时数据目录、端口 18822）GET/PUT `/api/playback/settings` 未登录均 401。
+- 决策/边界：**不做缓存自动调节，不做播放时自动上传让路**（用户明确）。缓冲是每活动播放流的内存预读预算，非磁盘缓存；不跨 Range/分片复用，不增加平均吞吐；多流各自占用；改设置只对新的播放请求生效。`stream-buffer.json` 与 `config.toml` 分离，默认 128 MiB。
+- 发布：commit `32fdcdb`，ci #30（53247555045）success、release #24（53247559891）success；资产 Teldrive-Setup-3.6.0.exe 20763KB、teldrive-2-win64.zip 26925KB、SHA256SUMS。
+- 下一步讨论：文件列表选中单个视频/音频后直接「外部播放」的入口（推荐 FileSelectionToolbar 图标按钮，保留预览按钮；是否弹窗展示复制/二维码待用户定），尚未实现。
