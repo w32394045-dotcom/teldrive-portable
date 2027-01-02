@@ -1172,5 +1172,6 @@
  "The playback settings response is malformed.": "再生設定の応答形式が正しくありません。",
  "The playback settings could not be read.": "再生設定を読み取れませんでした。",
  "Buffer size must be between 1 MiB and 4 GiB.": "バッファサイズは 1 MiB～4 GiB にする必要があります。",
- "The playback settings could not be saved.": "再生設定を保存できませんでした。"
+ "The playback settings could not be saved.": "再生設定を保存できませんでした。",
+ "File actions": "ファイル操作"
 }

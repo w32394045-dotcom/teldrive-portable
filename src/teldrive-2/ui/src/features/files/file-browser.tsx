@@ -49,6 +49,8 @@ type FileBrowserProps = {
   hideFolderControls?: boolean;
   showLocations?: boolean;
   onOpenContainingFolder?: (file: FileEntry) => void;
+  /** Return true when the custom menu handled the event; false keeps the native menu. */
+  onFileContextMenu?: (file: FileEntry, x: number, y: number) => boolean;
 };
 
 export function FileBrowser({
@@ -75,6 +77,7 @@ export function FileBrowser({
   hideFolderControls = false,
   showLocations = false,
   onOpenContainingFolder,
+  onFileContextMenu,
 }: FileBrowserProps) {
   return (
     <Card className="@container/file-browser relative flex min-h-0 min-w-0 flex-1 flex-col gap-0 overflow-hidden border border-border bg-surface/80 shadow-sm">
@@ -154,6 +157,7 @@ export function FileBrowser({
               emptyTitle={emptyTitle}
               showLocations={showLocations}
               onOpenContainingFolder={onOpenContainingFolder}
+              onFileContextMenu={onFileContextMenu}
             />
           </div>
         )}
@@ -178,6 +182,7 @@ function FileCollection({
   emptyTitle,
   showLocations,
   onOpenContainingFolder,
+  onFileContextMenu,
 }: {
   files: FileEntry[];
   view: FileBrowserView;
@@ -193,6 +198,7 @@ function FileCollection({
   emptyTitle: string;
   showLocations: boolean;
   onOpenContainingFolder?: (file: FileEntry) => void;
+  onFileContextMenu?: (file: FileEntry, x: number, y: number) => boolean;
 }) {
   const grid = view === "grid";
   const touchFirst = typeof window !== "undefined" && window.matchMedia("(pointer: coarse)").matches;
@@ -239,6 +245,12 @@ function FileCollection({
             <GridListItem
               id={file.id}
               textValue={file.name}
+              onContextMenu={(event) => {
+                if (!onFileContextMenu) return;
+                if (onFileContextMenu(file, event.clientX, event.clientY)) {
+                  event.preventDefault();
+                }
+              }}
               onClick={(event) => {
                 // A phone tap opens the item, matching the rest of the mobile
                 // app. Selection stays available through the check box (and

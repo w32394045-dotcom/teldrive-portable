@@ -1172,5 +1172,6 @@
  "The playback settings response is malformed.": "播放设置响应格式不正确。",
  "The playback settings could not be read.": "无法读取播放设置。",
  "Buffer size must be between 1 MiB and 4 GiB.": "缓冲大小必须在 1 MiB 到 4 GiB 之间。",
- "The playback settings could not be saved.": "无法保存播放设置。"
+ "The playback settings could not be saved.": "无法保存播放设置。",
+ "File actions": "文件操作"
 }

@@ -7,6 +7,7 @@ import MoveIcon from "~icons/gravity-ui/folder-arrow-right";
 import HardDriveIcon from "~icons/gravity-ui/hard-drive";
 import LinkIcon from "~icons/gravity-ui/link";
 import PencilIcon from "~icons/gravity-ui/pencil";
+import PlayIcon from "~icons/gravity-ui/play";
 import CutIcon from "~icons/gravity-ui/scissors";
 import TrashIcon from "~icons/gravity-ui/trash-bin";
 import CloseIcon from "~icons/gravity-ui/xmark";
@@ -20,6 +21,7 @@ export function FileSelectionToolbar({
   onRename,
   onDuplicate,
   onShare,
+  onExternalPlayback,
   onDownload,
   onSaveToComputer,
   onCopyDownloadLinks,
@@ -34,6 +36,7 @@ export function FileSelectionToolbar({
   onRename?: () => void;
   onDuplicate?: () => void;
   onShare?: () => void;
+  onExternalPlayback?: () => void;
   onDownload?: () => void;
   onSaveToComputer?: () => void;
   onCopyDownloadLinks?: () => void;
@@ -113,6 +116,18 @@ export function FileSelectionToolbar({
             onPress={onShare}
           >
             <LinkIcon className="size-4" />
+          </Button>
+        ) : null}
+        {singleSelectedFile?.kind === "file" && onExternalPlayback ? (
+          <Button
+            isIconOnly
+            size="sm"
+            variant="ghost"
+            aria-label={t("External playback")}
+            isDisabled={pending}
+            onPress={onExternalPlayback}
+          >
+            <PlayIcon className="size-4" />
           </Button>
         ) : null}
         {singleSelectedFile?.kind === "file" && onDownload ? (

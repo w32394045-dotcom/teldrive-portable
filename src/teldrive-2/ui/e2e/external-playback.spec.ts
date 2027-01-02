@@ -45,6 +45,19 @@ async function installExternalPlaybackApi(page: Page) {
     updatedAt: now,
     encryption: false,
   };
+  const textFile = {
+    id: "44444444-4444-4444-8444-444444444444",
+    name: "notes.txt",
+    kind: "file",
+    status: "active",
+    generation: 1,
+    mimeType: "text/plain",
+    size: 12,
+    modTime: now,
+    createdAt: now,
+    updatedAt: now,
+    encryption: false,
+  };
   await page.route(
     (url) => url.pathname.startsWith("/api/"),
     async (route) => {
@@ -67,14 +80,14 @@ async function installExternalPlaybackApi(page: Page) {
     }
     if (path === "/v1/jobs" && method === "GET") return route.fulfill({ json: { tasks: [] } });
     if (path === "/v1/files" && method === "GET") {
-      return route.fulfill({ json: { items: [videoFile] } });
+      return route.fulfill({ json: { items: [videoFile, textFile] } });
     }
     if (path === "/v1/files/statistics/drive" && method === "GET") {
       return route.fulfill({
         json: {
-          totalFiles: 1,
+          totalFiles: 2,
           totalFolders: 0,
-          totalBytes: videoFile.size,
+          totalBytes: videoFile.size + textFile.size,
           trashedFiles: 0,
           activeShares: 0,
           openUploads: 0,
@@ -122,19 +135,18 @@ async function installExternalPlaybackApi(page: Page) {
     }
     if (path === "/external-playback/links" && method === "POST") {
       posts.push(request.postDataJSON());
-      return route.fulfill({
-        status: 201,
-        json: {
-          fileId: "33333333-3333-4333-8333-333333333333",
-          name: "new.mp4",
-          url: "http://192.168.1.80:18787/s/new234/new.mp4",
-          protocol: "http",
-          code: "new234",
-          createdAt: now,
-          expiresAt: new Date(Date.now() + settings.defaultDurationSeconds * 1000).toISOString(),
-          unlimited: settings.defaultDurationSeconds < 0,
-        },
-      });
+      const created = {
+        fileId: "33333333-3333-4333-8333-333333333333",
+        name: "new.mp4",
+        url: "http://192.168.1.80:18787/s/new234/new.mp4",
+        protocol: "http",
+        code: "new234",
+        createdAt: now,
+        expiresAt: new Date(Date.now() + settings.defaultDurationSeconds * 1000).toISOString(),
+        unlimited: settings.defaultDurationSeconds < 0,
+      };
+      links.push(created);
+      return route.fulfill({ status: 201, json: created });
     }
     const extendMatch = path.match(/^\/external-playback\/links\/([^/]+)\/extend$/);
     if (extendMatch && method === "POST") {
@@ -276,4 +288,56 @@ test("video preview creates and copies an external playback link", async ({ page
   await externalButton.click();
   await expect(page.getByText("External playback link copied")).toBeVisible();
   expect(state.posts).toEqual([{ fileId: "33333333-3333-4333-8333-333333333333" }]);
+});
+
+test("selected media file creates a link and offers its QR code from the toast", async ({
+  page,
+  isMobile,
+}) => {
+  test.skip(isMobile, "desktop file list selection");
+  const state = await installExternalPlaybackApi(page);
+  await page.goto("/files");
+  const videoRow = page.getByRole("row", { name: /movie-trailer\.mp4/ });
+  const textRow = page.getByRole("row", { name: /notes\.txt/ });
+
+  await textRow.click();
+  await expect(page.getByRole("button", { name: "External playback" })).toHaveCount(0);
+  await videoRow.click();
+  const externalButton = page.getByRole("button", { name: "External playback" });
+  await expect(externalButton).toBeVisible();
+  await externalButton.click();
+
+  const toast = page.locator("[data-sonner-toast]").filter({
+    hasText: "External playback link copied",
+  });
+  await expect(toast).toBeVisible();
+  expect(state.posts).toEqual([{ fileId: "33333333-3333-4333-8333-333333333333" }]);
+  await toast.getByRole("button", { name: "QR code" }).click();
+
+  await expect(page).toHaveURL(/\/external-playback\?qr=/);
+  const dialog = page.getByRole("dialog");
+  await expect(dialog).toBeVisible();
+  await expect(dialog).toContainText("http://192.168.1.80:18787/s/new234/new.mp4");
+});
+
+test("desktop right-click on a media file offers external playback", async ({
+  page,
+  isMobile,
+}) => {
+  test.skip(isMobile, "desktop right-click menu");
+  const state = await installExternalPlaybackApi(page);
+  await page.goto("/files");
+  const videoRow = page.getByRole("row", { name: /movie-trailer\.mp4/ });
+  const textRow = page.getByRole("row", { name: /notes\.txt/ });
+
+  await textRow.click({ button: "right" });
+  await expect(page.getByRole("menu", { name: "File actions" })).toHaveCount(0);
+  await videoRow.click({ button: "right" });
+  const item = page.getByRole("menuitem", { name: "External playback" });
+  await expect(item).toBeVisible();
+  await item.click();
+
+  await expect(page.getByText("External playback link copied")).toBeVisible();
+  expect(state.posts).toEqual([{ fileId: "33333333-3333-4333-8333-333333333333" }]);
+  await expect(page.getByRole("menu", { name: "File actions" })).toHaveCount(0);
 });

@@ -1172,5 +1172,6 @@
  "The playback settings response is malformed.": "재생 설정 응답 형식이 올바르지 않습니다.",
  "The playback settings could not be read.": "재생 설정을 읽을 수 없습니다.",
  "Buffer size must be between 1 MiB and 4 GiB.": "버퍼 크기는 1 MiB에서 4 GiB 사이여야 합니다.",
- "The playback settings could not be saved.": "재생 설정을 저장할 수 없습니다."
+ "The playback settings could not be saved.": "재생 설정을 저장할 수 없습니다.",
+ "File actions": "파일 작업"
 }

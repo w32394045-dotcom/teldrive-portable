@@ -1,7 +1,7 @@
 import { Button, Dropdown, Input, Label, TextField } from "@heroui/react";
 import { useMutation, useQuery } from "@tanstack/react-query";
 import { useNavigate } from "@tanstack/react-router";
-import { useEffect, useRef, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 import { useKeyboard } from "react-aria/useKeyboard";
 import { DropZone, FileTrigger, type Selection } from "react-aria-components";
 import { toast } from "sonner";
@@ -13,6 +13,8 @@ import { AppDialog } from "@/components/dialogs/app-dialog";
 import { isPreviewable } from "@/components/file-preview-dialog";
 import { Page, PageContent } from "@/components/page";
 import { desktopSettingsQueryOptions, saveFileToComputer } from "@/features/desktop/config";
+import { isExternalPlayableFile } from "@/features/streams/media";
+import { useOpenExternalPlayback } from "@/features/streams/use-open-external-playback";
 import { systemStatusQueryOptions } from "@/features/system/status";
 import { isLocalMachineBrowser, pickBackendUpload, useBackendUploadStore } from "@/features/uploads/backend";
 import { filesFromClipboard, filesFromDropItems } from "@/features/uploads/browser-intake";
@@ -29,6 +31,7 @@ import { useFileClipboardStore } from "./clipboard-store";
 import { absoluteFileDownloadUrl, copyText, startFileDownload } from "./download";
 import { FileActionDialogs } from "./file-action-dialogs";
 import { FileBrowser } from "./file-browser";
+import { FileContextMenu, type FileContextMenuState } from "./file-context-menu";
 import { FileSelectionToolbar } from "./file-selection-toolbar";
 import { useFileActions } from "./mutations";
 import { useInfiniteFilePages } from "./queries";
@@ -83,6 +86,10 @@ export function FileManagerPage({
   // shell; the server reports that, and the action is hidden otherwise.
   const { data: systemStatus } = useQuery(systemStatusQueryOptions());
   const canManageDesktop = Boolean(currentUser?.capabilities.includes("system.manageUsers"));
+  const canManageExternalPlayback = Boolean(currentUser?.capabilities.includes("system.manageUsers"));
+  const openExternalPlayback = useOpenExternalPlayback();
+  const [contextMenu, setContextMenu] = useState<FileContextMenuState>();
+  const closeContextMenu = useCallback(() => setContextMenu(undefined), []);
   const { data: desktopSettings } = useQuery({
     ...desktopSettingsQueryOptions(),
     enabled: canManageDesktop,
@@ -798,7 +805,7 @@ export function FileManagerPage({
     return (
       <FileSelectionToolbar
         selectedFiles={selectedFiles}
-        pending={pending}
+        pending={pending || openExternalPlayback.isPending}
         onCut={searchMode ? undefined : () => stageClipboard("cut", pane)}
         onCopy={() => stageClipboard("copy", pane)}
         onRename={() => {
@@ -813,6 +820,13 @@ export function FileManagerPage({
           setActivePane(pane);
           setShareFile(selectedFiles[0]);
         }}
+        onExternalPlayback={
+          canManageExternalPlayback &&
+          selectedFiles.length === 1 &&
+          isExternalPlayableFile(selectedFiles[0])
+            ? () => openExternalPlayback.mutate(selectedFiles[0].id)
+            : undefined
+        }
         onDownload={() => startFileDownload(selectedFiles[0])}
         onSaveToComputer={
           desktopAvailable && isLocalMachineBrowser() && selectedFiles[0]
@@ -880,6 +894,17 @@ export function FileManagerPage({
                     view: location.view,
                   },
                 });
+              }
+            : undefined
+        }
+        onFileContextMenu={
+          canManageExternalPlayback
+            ? (file, x, y) => {
+                if (!isExternalPlayableFile(file)) return false;
+                setActivePane(pane);
+                setPaneSelectedKeys(pane, new Set([file.id]));
+                setContextMenu({ file, x, y });
+                return true;
               }
             : undefined
         }
@@ -1073,6 +1098,19 @@ export function FileManagerPage({
         previewFile={previewFile}
         onPreviewClose={() => setPreviewFile(undefined)}
       />
+
+      {contextMenu ? (
+        <FileContextMenu
+          menu={contextMenu}
+          pending={pending || openExternalPlayback.isPending}
+          onExternalPlayback={() => {
+            const fileId = contextMenu.file.id;
+            closeContextMenu();
+            openExternalPlayback.mutate(fileId);
+          }}
+          onClose={closeContextMenu}
+        />
+      ) : null}
 
       <AppDialog
         open={pasteConflictPane !== undefined}

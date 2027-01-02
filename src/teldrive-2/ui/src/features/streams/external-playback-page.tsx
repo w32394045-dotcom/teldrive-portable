@@ -1,7 +1,8 @@
 import { Button, Spinner, Typography } from "@heroui/react";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
+import { useNavigate, useSearch } from "@tanstack/react-router";
 import { QRCodeSVG } from "qrcode.react";
-import { useEffect, useMemo, useState } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
 import { toast } from "sonner";
 import { userMessage } from "@/api/errors";
 import { queryKeys } from "@/api/query-keys";
@@ -32,10 +33,13 @@ export function ExternalPlaybackPage() {
   const query = useQuery(externalPlaybackLinksQueryOptions());
   const refetchLinks = query.refetch;
   const queryClient = useQueryClient();
+  const search = useSearch({ from: "/external-playback" });
+  const navigate = useNavigate();
   const [now, setNow] = useState(() => Date.now());
   const [qrLink, setQrLink] = useState<ExternalPlaybackLink>();
   const [extendLink, setExtendLink] = useState<ExternalPlaybackLink>();
   const [closeTarget, setCloseTarget] = useState<ExternalPlaybackLink | "all" | null>(null);
+  const handledQr = useRef<string | undefined>(undefined);
 
   useEffect(() => {
     const timer = window.setInterval(() => setNow(Date.now()), 1000);
@@ -43,6 +47,17 @@ export function ExternalPlaybackPage() {
   }, []);
 
   const links = useMemo(() => query.data ?? [], [query.data]);
+  useEffect(() => {
+    if (!search.qr) {
+      handledQr.current = undefined;
+      return;
+    }
+    if (handledQr.current === search.qr) return;
+    const link = links.find((item) => item.fileId === search.qr);
+    if (!link) return;
+    handledQr.current = search.qr;
+    setQrLink(link);
+  }, [search.qr, links]);
   const expiredIds = links
     .filter((link) => link.expiresAt && Date.parse(link.expiresAt) <= now)
     .map((link) => link.fileId)
@@ -180,7 +195,16 @@ export function ExternalPlaybackPage() {
       <AppDialog
         open={qrLink !== undefined}
         onOpenChange={(open) => {
-          if (!open) setQrLink(undefined);
+          if (!open) {
+            setQrLink(undefined);
+            if (search.qr) {
+              void navigate({
+                to: "/external-playback",
+                search: (previous) => ({ ...previous, qr: undefined }),
+                replace: true,
+              });
+            }
+          }
         }}
         title={qrLink?.name || t("External playback")}
         description={t("Scan this code or paste the link into an external player.")}
