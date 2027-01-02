@@ -1155,5 +1155,22 @@
  "{{time}} remaining": "剩余 {{time}}",
  "The external playback channel could not be closed.": "无法关闭外部播放通道。",
  "The external playback channels could not be closed.": "无法关闭外部播放通道。",
- "The external playback response is malformed.": "外部播放响应格式不正确。"
+ "The external playback response is malformed.": "外部播放响应格式不正确。",
+ "Playback": "播放",
+ "Streaming buffer and read-ahead settings for video and audio playback.": "视频和音频播放的流式缓冲与预读设置。",
+ "Streaming buffer": "流式缓冲",
+ "Teldrive reads ahead in memory while media is playing. A larger buffer helps high-bitrate videos ride out short network fluctuations.": "Teldrive 会在媒体播放时提前读取到内存。更大的缓冲有助于高码率视频扛过短暂的网络波动。",
+ "Buffer size": "缓冲大小",
+ "Memory budget per active playback stream. Defaults to 128 MiB. Multiple streams can each use this amount; changes apply to new playback requests.": "每条活动播放流的内存预算。默认 128 MiB。多条流可各自使用这么多内存；修改仅对新播放请求生效。",
+ "Custom buffer size": "自定义缓冲大小",
+ "Buffer unit": "缓冲单位",
+ "Rounded up to 1 MiB blocks.": "向上取整到 1 MiB 的整数倍。",
+ "Enter a buffer size between 1 MiB and 4 GiB.": "请输入 1 MiB 到 4 GiB 之间的缓冲大小。",
+ "Reopen the video or restart the external player to use a new buffer size.": "重新打开视频或重启外部播放器后使用新的缓冲大小。",
+ "Playback settings could not be loaded.": "无法加载播放设置。",
+ "Playback settings could not be saved": "无法保存播放设置",
+ "The playback settings response is malformed.": "播放设置响应格式不正确。",
+ "The playback settings could not be read.": "无法读取播放设置。",
+ "Buffer size must be between 1 MiB and 4 GiB.": "缓冲大小必须在 1 MiB 到 4 GiB 之间。",
+ "The playback settings could not be saved.": "无法保存播放设置。"
 }

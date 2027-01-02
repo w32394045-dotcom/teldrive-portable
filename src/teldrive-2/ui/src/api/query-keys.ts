@@ -23,4 +23,5 @@ export const queryKeys = {
   webdavMount: ["system-webdav-mount"] as const,
   externalPlaybackSettings: ["external-playback-settings"] as const,
   externalPlaybackLinks: ["external-playback-links"] as const,
+  playbackSettings: ["playback-settings"] as const,
 };

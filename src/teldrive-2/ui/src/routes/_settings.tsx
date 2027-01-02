@@ -79,6 +79,12 @@ const SETTINGS_GROUPS = [
     label: "Preferences",
     items: [
       { label: "Uploads", path: "/settings/uploads", icon: UploadIcon },
+      {
+        label: "Playback",
+        path: "/settings/playback",
+        icon: PlayIcon,
+        capability: "system.manageUsers",
+      },
       { label: "Appearance", path: "/settings/appearance", icon: PaletteIcon },
       // Only owners and administrators may read or change the WebDAV toggle, so
       // the entry is hidden with the same capability that gates user management.

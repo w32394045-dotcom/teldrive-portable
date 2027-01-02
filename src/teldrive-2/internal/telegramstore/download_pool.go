@@ -17,9 +17,12 @@ const defaultDownloadClientIdleTimeout = 5 * time.Minute
 var ErrDownloadClientPoolClosed = errors.New("Telegram download client pool is closed")
 
 type DownloadClientPoolConfig struct {
-	Clients      int
-	ReadBuffers  int
-	ReadParallel int
+	Clients     int
+	ReadBuffers int
+	// ReadBuffersFn, when set, is consulted for each new download session so a
+	// persisted playback setting applies without restarting the process.
+	ReadBuffersFn func() int
+	ReadParallel  int
 }
 
 type DownloadClientPool struct {
@@ -98,7 +101,7 @@ func (p *DownloadClientPool) OpenDownloadSession(ctx context.Context, userID int
 			clientID:             entry.clientID,
 			clientFn:             func() (*tg.Client, error) { return p.client(entry, api) },
 			closeFn:              func() error { p.release(entry); return nil },
-			downloadReadBuffers:  p.config.ReadBuffers,
+			downloadReadBuffers:  p.readBuffers(),
 			downloadReadParallel: p.config.ReadParallel,
 			globalCache:          p.globalCache,
 		}, nil
@@ -109,6 +112,18 @@ func (p *DownloadClientPool) OpenDownloadSession(ctx context.Context, userID int
 		p.release(entry)
 		return nil, ErrDownloadClientPoolClosed
 	}
+}
+
+func (p *DownloadClientPool) readBuffers() int {
+	if p.config.ReadBuffersFn != nil {
+		if buffers := p.config.ReadBuffersFn(); buffers > 0 {
+			return buffers
+		}
+	}
+	if p.config.ReadBuffers > 0 {
+		return p.config.ReadBuffers
+	}
+	return defaultTelegramReadBuffers
 }
 
 func (p *DownloadClientPool) lease(userID int64) (*downloadClientEntry, bool, error) {

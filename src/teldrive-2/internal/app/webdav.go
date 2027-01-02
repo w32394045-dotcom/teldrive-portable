@@ -11,6 +11,7 @@ import (
 	"github.com/tgdrive/teldrive/v2/internal/authn"
 	"github.com/tgdrive/teldrive/v2/internal/catalog"
 	"github.com/tgdrive/teldrive/v2/internal/lanaccess"
+	"github.com/tgdrive/teldrive/v2/internal/streambuffer"
 	"github.com/tgdrive/teldrive/v2/internal/streamlinks"
 	"github.com/tgdrive/teldrive/v2/internal/transfer"
 	"github.com/tgdrive/teldrive/v2/internal/uploads"
@@ -33,9 +34,10 @@ type extraAPIConfig struct {
 	// lan is the same registry the handler above uses, read directly by the
 	// status endpoint: "is anybody waiting to be let in" needs the store, not
 	// the page's own view of it.
-	lan            *lanaccess.Store
-	desktopHandler *desktopHandler
-	dataDir        string
+	lan              *lanaccess.Store
+	desktopHandler   *desktopHandler
+	playbackSettings *streambuffer.Store
+	dataDir          string
 	// desktop reports whether a native shell is present, which is what decides
 	// whether the page offers "save to this computer" at all.
 	desktop        bool
@@ -53,15 +55,16 @@ type extraAPIConfig struct {
 // MKCOL, MOVE, COPY, LOCK) would never reach a route. Dispatching ahead of the
 // mux is the only way to serve them.
 type extraAPI struct {
-	dav            http.Handler
-	settings       http.Handler
-	system         http.Handler
-	backup         http.Handler
-	vault          http.Handler
-	lan            http.Handler
-	desktop        http.Handler
-	externalLinks  http.Handler
-	externalStream http.Handler
+	dav              http.Handler
+	settings         http.Handler
+	system           http.Handler
+	backup           http.Handler
+	vault            http.Handler
+	lan              http.Handler
+	desktop          http.Handler
+	externalLinks    http.Handler
+	externalStream   http.Handler
+	playbackSettings http.Handler
 }
 
 const (
@@ -136,17 +139,31 @@ func newExtraAPI(config extraAPIConfig) (*extraAPI, error) {
 	if err != nil {
 		return nil, err
 	}
+	var playbackHost http.Handler
+	if config.playbackSettings != nil {
+		playbackHandler, err := newPlaybackSettingsHandler(playbackSettingsConfig{
+			authService: config.authService,
+			devices:     config.lan,
+			settings:    config.playbackSettings,
+			logger:      config.logger,
+		})
+		if err != nil {
+			return nil, err
+		}
+		playbackHost = playbackHandler
+	}
 
 	return &extraAPI{
-		dav:            http.HandlerFunc(handler.ServeDAV),
-		settings:       http.HandlerFunc(handler.ServeConfig),
-		system:         system,
-		backup:         config.backupHandler,
-		vault:          config.vaultHandler,
-		lan:            config.lanHandler,
-		desktop:        config.desktopHandler,
-		externalLinks:  external,
-		externalStream: http.HandlerFunc(external.ServeStream),
+		dav:              http.HandlerFunc(handler.ServeDAV),
+		settings:         http.HandlerFunc(handler.ServeConfig),
+		system:           system,
+		backup:           config.backupHandler,
+		vault:            config.vaultHandler,
+		lan:              config.lanHandler,
+		desktop:          config.desktopHandler,
+		externalLinks:    external,
+		externalStream:   http.HandlerFunc(external.ServeStream),
+		playbackSettings: playbackHost,
 	}, nil
 }
 
@@ -187,6 +204,10 @@ func (h *extraAPI) wrap(next http.Handler, security *requestSecurity, logger *sl
 	if h.externalStream != nil {
 		externalStream = security.middleware(h.externalStream)
 	}
+	var playbackSettings http.Handler
+	if h.playbackSettings != nil {
+		playbackSettings = security.middleware(browserCSRFMiddleware(h.playbackSettings))
+	}
 
 	dispatch := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		switch {
@@ -200,6 +221,8 @@ func (h *extraAPI) wrap(next http.Handler, security *requestSecurity, logger *sl
 			vaultHandler.ServeHTTP(w, r)
 		case desktopHost != nil && isDesktopPath(r.URL.Path):
 			desktopHost.ServeHTTP(w, r)
+		case playbackSettings != nil && r.URL.Path == playbackSettingsPath:
+			playbackSettings.ServeHTTP(w, r)
 		case externalLinks != nil && strings.HasPrefix(r.URL.Path, externalPlaybackPrefix):
 			externalLinks.ServeHTTP(w, r)
 		case externalStream != nil && strings.HasPrefix(r.URL.Path, externalStreamPrefix):

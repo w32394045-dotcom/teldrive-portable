@@ -1155,5 +1155,22 @@
  "{{time}} remaining": "剩餘 {{time}}",
  "The external playback channel could not be closed.": "無法關閉外部播放通道。",
  "The external playback channels could not be closed.": "無法關閉外部播放通道。",
- "The external playback response is malformed.": "外部播放回應格式不正確。"
+ "The external playback response is malformed.": "外部播放回應格式不正確。",
+ "Playback": "播放",
+ "Streaming buffer and read-ahead settings for video and audio playback.": "影片與音訊播放的串流緩衝與預讀設定。",
+ "Streaming buffer": "串流緩衝",
+ "Teldrive reads ahead in memory while media is playing. A larger buffer helps high-bitrate videos ride out short network fluctuations.": "Teldrive 會在媒體播放時提前讀取到記憶體。較大的緩衝有助於高位元率影片吸收短暫的網路波動。",
+ "Buffer size": "緩衝大小",
+ "Memory budget per active playback stream. Defaults to 128 MiB. Multiple streams can each use this amount; changes apply to new playback requests.": "每條作用中播放串流的記憶體預算。預設 128 MiB。多條串流可各自使用這麼多記憶體；修改僅對新的播放請求生效。",
+ "Custom buffer size": "自訂緩衝大小",
+ "Buffer unit": "緩衝單位",
+ "Rounded up to 1 MiB blocks.": "向上取整到 1 MiB 的整數倍。",
+ "Enter a buffer size between 1 MiB and 4 GiB.": "請輸入 1 MiB 到 4 GiB 之間的緩衝大小。",
+ "Reopen the video or restart the external player to use a new buffer size.": "重新開啟影片或重新啟動外部播放器後使用新的緩衝大小。",
+ "Playback settings could not be loaded.": "無法載入播放設定。",
+ "Playback settings could not be saved": "無法儲存播放設定",
+ "The playback settings response is malformed.": "播放設定回應格式不正確。",
+ "The playback settings could not be read.": "無法讀取播放設定。",
+ "Buffer size must be between 1 MiB and 4 GiB.": "緩衝大小必須在 1 MiB 到 4 GiB 之間。",
+ "The playback settings could not be saved.": "無法儲存播放設定。"
 }

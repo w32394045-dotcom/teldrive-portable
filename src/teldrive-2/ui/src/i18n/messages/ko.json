@@ -1155,5 +1155,22 @@
  "{{time}} remaining": "남은 시간 {{time}}",
  "The external playback channel could not be closed.": "외부 재생 채널을 닫을 수 없습니다.",
  "The external playback channels could not be closed.": "외부 재생 채널을 닫을 수 없습니다.",
- "The external playback response is malformed.": "외부 재생 응답 형식이 올바르지 않습니다."
+ "The external playback response is malformed.": "외부 재생 응답 형식이 올바르지 않습니다.",
+ "Playback": "재생",
+ "Streaming buffer and read-ahead settings for video and audio playback.": "동영상 및 오디오 재생의 스트리밍 버퍼와 미리 읽기 설정입니다.",
+ "Streaming buffer": "스트리밍 버퍼",
+ "Teldrive reads ahead in memory while media is playing. A larger buffer helps high-bitrate videos ride out short network fluctuations.": "Teldrive는 미디어 재생 중에 메모리로 미리 읽습니다. 버퍼가 클수록 고비트레이트 동영상에서 짧은 네트워크 변동을 흡수할 수 있습니다.",
+ "Buffer size": "버퍼 크기",
+ "Memory budget per active playback stream. Defaults to 128 MiB. Multiple streams can each use this amount; changes apply to new playback requests.": "활성 재생 스트림당 메모리 예산입니다. 기본값은 128 MiB입니다. 여러 스트림은 각각 이만큼 사용할 수 있으며 변경 사항은 새 재생 요청에 적용됩니다.",
+ "Custom buffer size": "사용자 지정 버퍼 크기",
+ "Buffer unit": "버퍼 단위",
+ "Rounded up to 1 MiB blocks.": "1 MiB 블록 단위로 올림합니다.",
+ "Enter a buffer size between 1 MiB and 4 GiB.": "1 MiB에서 4 GiB 사이의 버퍼 크기를 입력하세요.",
+ "Reopen the video or restart the external player to use a new buffer size.": "새 버퍼 크기를 사용하려면 동영상을 다시 열거나 외부 플레이어를 다시 시작하세요.",
+ "Playback settings could not be loaded.": "재생 설정을 불러올 수 없습니다.",
+ "Playback settings could not be saved": "재생 설정을 저장할 수 없습니다",
+ "The playback settings response is malformed.": "재생 설정 응답 형식이 올바르지 않습니다.",
+ "The playback settings could not be read.": "재생 설정을 읽을 수 없습니다.",
+ "Buffer size must be between 1 MiB and 4 GiB.": "버퍼 크기는 1 MiB에서 4 GiB 사이여야 합니다.",
+ "The playback settings could not be saved.": "재생 설정을 저장할 수 없습니다."
 }

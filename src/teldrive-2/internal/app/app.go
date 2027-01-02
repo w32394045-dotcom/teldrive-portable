@@ -332,21 +332,22 @@ func New(ctx context.Context, cfg config.Config, dependencies Dependencies) (*Ap
 		return nil, fmt.Errorf("configure the desktop integration: %w", err)
 	}
 	extras, err := newExtraAPI(extraAPIConfig{
-		catalogService: catalogService,
-		uploadService:  uploadService,
-		pipeline:       uploadPipeline,
-		downloader:     downloader,
-		authService:    authService,
-		configStore:    configStore,
-		backupHandler:  backupHandler,
-		vaultHandler:   vaultHandler,
-		lanHandler:     lanHandler,
-		lan:            lanStore,
-		desktopHandler: desktopHandler,
-		desktop:        dependencies.Desktop != nil,
-		httpAddress:    cfg.HTTP.Address,
-		dataDir:        datadir.Dir(),
-		logger:         dependencies.Logger,
+		catalogService:   catalogService,
+		uploadService:    uploadService,
+		pipeline:         uploadPipeline,
+		downloader:       downloader,
+		authService:      authService,
+		configStore:      configStore,
+		backupHandler:    backupHandler,
+		vaultHandler:     vaultHandler,
+		lanHandler:       lanHandler,
+		lan:              lanStore,
+		desktopHandler:   desktopHandler,
+		playbackSettings: telegram.playbackSettings,
+		desktop:          dependencies.Desktop != nil,
+		httpAddress:      cfg.HTTP.Address,
+		dataDir:          datadir.Dir(),
+		logger:           dependencies.Logger,
 	})
 	if err != nil {
 		return nil, fmt.Errorf("configure webdav: %w", err)

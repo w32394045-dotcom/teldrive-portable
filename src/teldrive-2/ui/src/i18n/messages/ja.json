@@ -1155,5 +1155,22 @@
  "{{time}} remaining": "残り {{time}}",
  "The external playback channel could not be closed.": "外部再生チャンネルを閉じられませんでした。",
  "The external playback channels could not be closed.": "外部再生チャンネルを閉じられませんでした。",
- "The external playback response is malformed.": "外部再生の応答形式が正しくありません。"
+ "The external playback response is malformed.": "外部再生の応答形式が正しくありません。",
+ "Playback": "再生",
+ "Streaming buffer and read-ahead settings for video and audio playback.": "動画・音声再生のストリーミングバッファと先読み設定。",
+ "Streaming buffer": "ストリーミングバッファ",
+ "Teldrive reads ahead in memory while media is playing. A larger buffer helps high-bitrate videos ride out short network fluctuations.": "Teldrive はメディアの再生中にメモリへ先読みします。バッファを大きくすると、高ビットレートの動画でも短いネットワーク変動を吸収できます。",
+ "Buffer size": "バッファサイズ",
+ "Memory budget per active playback stream. Defaults to 128 MiB. Multiple streams can each use this amount; changes apply to new playback requests.": "アクティブな再生ストリームごとのメモリ上限です。既定は 128 MiB。複数ストリームはそれぞれこの量を使用できます。変更は新しい再生リクエストに適用されます。",
+ "Custom buffer size": "カスタムバッファサイズ",
+ "Buffer unit": "バッファ単位",
+ "Rounded up to 1 MiB blocks.": "1 MiB 単位で切り上げます。",
+ "Enter a buffer size between 1 MiB and 4 GiB.": "1 MiB～4 GiB のバッファサイズを入力してください。",
+ "Reopen the video or restart the external player to use a new buffer size.": "新しいバッファサイズを使うには、動画を開き直すか外部プレーヤーを再起動してください。",
+ "Playback settings could not be loaded.": "再生設定を読み込めませんでした。",
+ "Playback settings could not be saved": "再生設定を保存できませんでした",
+ "The playback settings response is malformed.": "再生設定の応答形式が正しくありません。",
+ "The playback settings could not be read.": "再生設定を読み取れませんでした。",
+ "Buffer size must be between 1 MiB and 4 GiB.": "バッファサイズは 1 MiB～4 GiB にする必要があります。",
+ "The playback settings could not be saved.": "再生設定を保存できませんでした。"
 }

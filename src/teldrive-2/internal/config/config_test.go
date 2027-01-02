@@ -131,7 +131,7 @@ func TestLoadAcceptsLegacyDownloadPoolSwitch(t *testing.T) {
 	if err != nil {
 		t.Fatalf("a config written with the retired download pool switch must still load: %v", err)
 	}
-	if cfg.Telegram.DownloadReadBuffers != 48 || cfg.Telegram.DownloadReadParallel != 6 {
-		t.Fatalf("download tuning = buffers:%d parallel:%d, want 48/6", cfg.Telegram.DownloadReadBuffers, cfg.Telegram.DownloadReadParallel)
+	if cfg.Telegram.DownloadReadParallel != 6 {
+		t.Fatalf("download read parallel = %d, want 6; legacy buffer field must be ignored", cfg.Telegram.DownloadReadParallel)
 	}
 }

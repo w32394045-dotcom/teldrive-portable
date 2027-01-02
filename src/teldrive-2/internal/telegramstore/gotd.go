@@ -25,7 +25,7 @@ const (
 	telegramUploadPart          = 512 * 1024
 	telegramReadChunk           = 1024 * 1024
 	telegramReadAlign           = 4 * 1024
-	defaultTelegramReadBuffers  = 32
+	defaultTelegramReadBuffers  = 128
 	defaultTelegramReadParallel = 4
 	defaultTelegramReadTimeout  = 30 * time.Second
 	defaultTelegramReadAttempts = 3
@@ -46,12 +46,13 @@ type BotProvider interface {
 }
 
 type GotdStorage struct {
-	runner               Runner
-	botProvider          BotProvider
-	downloadPool         *DownloadClientPool
-	downloadReadBuffers  int
-	downloadReadParallel int
-	globalCache          cache.Cacher
+	runner                Runner
+	botProvider           BotProvider
+	downloadPool          *DownloadClientPool
+	downloadReadBuffers   int
+	downloadReadBuffersFn func() int
+	downloadReadParallel  int
+	globalCache           cache.Cacher
 }
 
 type GotdStorageOption func(*GotdStorage)
@@ -72,6 +73,17 @@ func WithDownloadReadBuffers(buffers int) GotdStorageOption {
 	}
 }
 
+// WithDownloadReadBuffersFunc lets the settings page change the read-ahead
+// budget without rebuilding the storage. Existing range readers keep the
+// capacity they were created with; new requests pick up the latest value.
+func WithDownloadReadBuffersFunc(buffers func() int) GotdStorageOption {
+	return func(storage *GotdStorage) {
+		if buffers != nil {
+			storage.downloadReadBuffersFn = buffers
+		}
+	}
+}
+
 func WithDownloadReadParallel(parallel int) GotdStorageOption {
 	return func(storage *GotdStorage) {
 		if parallel > 0 {
@@ -88,6 +100,18 @@ func NewGotdStorage(runner Runner, c cache.Cacher, options ...GotdStorageOption)
 		}
 	}
 	return storage
+}
+
+func (s *GotdStorage) readBuffers() int {
+	if s.downloadReadBuffersFn != nil {
+		if buffers := s.downloadReadBuffersFn(); buffers > 0 {
+			return buffers
+		}
+	}
+	if s.downloadReadBuffers > 0 {
+		return s.downloadReadBuffers
+	}
+	return defaultTelegramReadBuffers
 }
 
 func (s *GotdStorage) Upload(ctx context.Context, request UploadRequest) (StoredPart, error) {
@@ -167,7 +191,7 @@ func (s *GotdStorage) OpenRange(ctx context.Context, request RangeRequest) (io.R
 		return nil, ErrInvalidRequest
 	}
 	streamCtx, cancel := context.WithCancel(ctx)
-	reader := newTelegramRangeReader(streamCtx, cancel, s.downloadReadBuffers, s.downloadReadParallel)
+	reader := newTelegramRangeReader(streamCtx, cancel, s.readBuffers(), s.downloadReadParallel)
 	go func() {
 		err := runWithConnections(streamCtx, s.runner, request.UserID, OperationDownload, s.downloadReadParallel, func(runCtx context.Context, api *tg.Client) error {
 			location, documentSize, err := fetchDocumentLocation(runCtx, api, request.ChannelID, request.MessageID, s.globalCache)
@@ -255,7 +279,7 @@ func (s *GotdStorage) OpenDownloadSession(ctx context.Context, userID int64) (Do
 	sessionCtx, cancel := context.WithCancel(ctx)
 	session := &gotdDownloadSession{
 		ctx: sessionCtx, cancel: cancel, ready: make(chan struct{}), done: make(chan struct{}),
-		downloadReadBuffers:  s.downloadReadBuffers,
+		downloadReadBuffers:  s.readBuffers(),
 		downloadReadParallel: s.downloadReadParallel,
 		globalCache:          s.globalCache,
 	}

@@ -4,6 +4,7 @@ import (
 	"fmt"
 	tddb "github.com/tgdrive/teldrive/v2/internal/database"
 	"log/slog"
+	"path/filepath"
 	"strings"
 
 	"github.com/gotd/log/logslog"
@@ -13,18 +14,21 @@ import (
 	"github.com/tgdrive/teldrive/v2/internal/bots"
 	"github.com/tgdrive/teldrive/v2/internal/cache"
 	"github.com/tgdrive/teldrive/v2/internal/config"
+	"github.com/tgdrive/teldrive/v2/internal/datadir"
 	"github.com/tgdrive/teldrive/v2/internal/localtelegram"
 	"github.com/tgdrive/teldrive/v2/internal/logingateway"
 	"github.com/tgdrive/teldrive/v2/internal/secureblob"
+	"github.com/tgdrive/teldrive/v2/internal/streambuffer"
 	"github.com/tgdrive/teldrive/v2/internal/telegramstore"
 )
 
 type telegramComponents struct {
-	login           authn.TelegramLogin
-	verifier        bots.Verifier
-	account         telegramstore.Account
-	storage         telegramstore.Storage
-	downloadClients *telegramstore.DownloadClientPool
+	login            authn.TelegramLogin
+	verifier         bots.Verifier
+	account          telegramstore.Account
+	storage          telegramstore.Storage
+	downloadClients  *telegramstore.DownloadClientPool
+	playbackSettings *streambuffer.Store
 }
 
 func buildLegacyBotVerifier(cfg config.Config, logger *slog.Logger) (bots.Verifier, error) {
@@ -72,6 +76,10 @@ func newRemoteTelegramFactory(cfg config.Config, logger *slog.Logger) (*telegram
 }
 
 func buildTelegramComponents(cfg config.Config, pool *tddb.Pool, cipher *secureblob.Cipher, logger *slog.Logger, injected telegramstore.Storage, globalCache cache.Cacher) (telegramComponents, error) {
+	playbackSettings := streambuffer.NewStore(filepath.Join(datadir.Dir(), "stream-buffer.json"))
+	if err := playbackSettings.Load(); err != nil {
+		return telegramComponents{}, fmt.Errorf("load playback buffer settings: %w", err)
+	}
 	switch strings.ToLower(strings.TrimSpace(cfg.Telegram.Backend)) {
 	case "filesystem":
 		root, err := expandHomePath(cfg.Telegram.LocalRoot)
@@ -96,6 +104,7 @@ func buildTelegramComponents(cfg config.Config, pool *tddb.Pool, cipher *secureb
 		}
 		return telegramComponents{
 			login: localTelegramLogin{}, verifier: localBotVerifier{}, account: account, storage: storage,
+			playbackSettings: playbackSettings,
 		}, nil
 
 	case "remote":
@@ -133,7 +142,7 @@ func buildTelegramComponents(cfg config.Config, pool *tddb.Pool, cipher *secureb
 			}
 			options := []telegramstore.GotdStorageOption{
 				telegramstore.WithBotProvider(channelBotProvider),
-				telegramstore.WithDownloadReadBuffers(cfg.Telegram.DownloadReadBuffers),
+				telegramstore.WithDownloadReadBuffersFunc(playbackSettings.BufferChunks),
 				telegramstore.WithDownloadReadParallel(cfg.Telegram.DownloadReadParallel),
 			}
 			// Media players issue a new HTTP Range request for every seek and
@@ -143,9 +152,9 @@ func buildTelegramComponents(cfg config.Config, pool *tddb.Pool, cipher *secureb
 			// and reuse it between range requests; the pool itself still closes
 			// idle clients and owns shutdown.
 			downloadClients, err = telegramstore.NewDownloadClientPool(uploadRunner, telegramstore.DownloadClientPoolConfig{
-				Clients:      max(1, cfg.Telegram.DownloadBots),
-				ReadBuffers:  cfg.Telegram.DownloadReadBuffers,
-				ReadParallel: cfg.Telegram.DownloadReadParallel,
+				Clients:       max(1, cfg.Telegram.DownloadBots),
+				ReadBuffersFn: playbackSettings.BufferChunks,
+				ReadParallel:  cfg.Telegram.DownloadReadParallel,
 			}, globalCache)
 			if err != nil {
 				return telegramComponents{}, fmt.Errorf("create Telegram download client pool: %w", err)
@@ -155,6 +164,7 @@ func buildTelegramComponents(cfg config.Config, pool *tddb.Pool, cipher *secureb
 		}
 		return telegramComponents{
 			login: login, verifier: verifier, account: account, storage: storage, downloadClients: downloadClients,
+			playbackSettings: playbackSettings,
 		}, nil
 
 	default:
